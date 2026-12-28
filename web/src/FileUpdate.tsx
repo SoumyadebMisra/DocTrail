@@ -3,8 +3,17 @@ import { ApiError, type Version } from "./api";
 
 export type FileAction = { operation: "add"; folder: string } |
   { operation: "replace" | "remove"; path: string };
-export type FileUpdate = { operation: FileAction["operation"]; path: string; text?: string; note?: string };
+export type FileUpdate = { operation: FileAction["operation"]; path: string; text?: string; pdf_base64?: string; note?: string };
 export type SavedVersion = { version: Version; base: Version; index: "ready" | "failed" };
+
+function encodePdf(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+    reader.onerror = () => reject(new Error("Could not read the PDF."));
+    reader.readAsDataURL(file);
+  });
+}
 
 const titles = { add: "Add file", replace: "Replace file", remove: "Remove file" };
 
@@ -27,24 +36,31 @@ export function FileUpdateDialog({ action, revision, notes, close, save, refresh
     const fields = new FormData(event.currentTarget);
     let path = action.operation === "add" ? action.folder : action.path;
     let text: string | undefined;
+    let pdf_base64: string | undefined;
     setProblem(undefined);
     setBusy(true);
     try {
       if (action.operation !== "remove") {
         const file = fields.get("file");
-        if (!(file instanceof File) || !/\.(md|txt)$/i.test(file.name)) {
-          throw new Error("Choose a Markdown or text file.");
+        if (!(file instanceof File) || !/\.(md|txt|pdf)$/i.test(file.name)) {
+          throw new Error("Choose a Markdown, text, or PDF file.");
         }
         if (file.size > 2 * 1024 * 1024) throw new Error("Choose a file up to 2 MiB.");
-        try {
-          text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-        } catch (error) {
-          if (error instanceof TypeError) throw new Error("Save the file as UTF-8 text and try again.");
-          throw error;
-        }
         if (action.operation === "add") path = [path, file.name].filter(Boolean).join("/");
+        const isPdf = /\.pdf$/i.test(file.name);
+        if (isPdf !== /\.pdf$/i.test(path)) throw new Error("Choose a replacement with the same file format.");
+        if (isPdf) {
+          pdf_base64 = await encodePdf(file);
+        } else {
+          try {
+            text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+          } catch (error) {
+            if (error instanceof TypeError) throw new Error("Save the file as UTF-8 text and try again.");
+            throw error;
+          }
+        }
       }
-      await save({ operation: action.operation, path, text, note: notes ? String(fields.get("note") ?? "") : undefined });
+      await save({ operation: action.operation, path, text, pdf_base64, note: notes ? String(fields.get("note") ?? "") : undefined });
     } catch (error) {
       setProblem(error instanceof Error ? error : new Error("The file could not be saved."));
     } finally {
@@ -60,7 +76,7 @@ export function FileUpdateDialog({ action, revision, notes, close, save, refresh
       <h2 id="file-action-title">{titles[action.operation]}</h2>
       <p>{action.operation === "add" ? action.folder || "Project root" : action.path}</p>
       {action.operation !== "remove" && <label>{action.operation === "add" ? "File to add" : "Replacement file"}
-        <input type="file" name="file" accept=".md,.txt" required disabled={busy} />
+        <input type="file" name="file" accept={action.operation === "replace" ? (/\.pdf$/i.test(action.path) ? ".pdf" : ".md,.txt") : ".md,.txt,.pdf"} required disabled={busy} />
       </label>}
       <p>{action.operation === "remove" ? "The file will be removed from the new version. Earlier versions keep their copy."
         : action.operation === "replace" ? "The replacement keeps the existing file path." : "The file will be included in the new version."}</p>

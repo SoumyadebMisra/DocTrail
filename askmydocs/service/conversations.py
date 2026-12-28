@@ -70,6 +70,11 @@ class Pending:
     id: str = field(default_factory=lambda: uuid4().hex)
 
 
+def _read_turn(turn):
+    # Older releases persisted client-selected settings alongside the answer.
+    return {key: value for key, value in turn.items() if key != "pipeline"}
+
+
 @dataclass
 class Conversation:
     id: str = field(default_factory=lambda: str(uuid4()))
@@ -85,11 +90,15 @@ class Conversation:
     def from_row(cls, row):
         state = row["state"]
         pending = state.get("pending")
+        confirmed = state.get("last_confirmation")
+        if confirmed:
+            pending_id, result = confirmed
+            confirmed = (pending_id, {**result, "turn": _read_turn(result["turn"])})
         return cls(id=row["id"], title=row["title"], revision=row["revision"],
                    named=state.get("named", False),
-                   default=tuple(state.get("default", ())), turns=state.get("turns", []),
-                   pending=Pending(**pending) if pending else None,
-                   last_confirmation=state.get("last_confirmation"))
+                   default=tuple(state.get("default", ())), turns=[_read_turn(turn) for turn in state.get("turns", [])],
+                   pending=Pending(question=pending["question"], id=pending["id"]) if pending else None,
+                   last_confirmation=confirmed)
 
     def label(self):
         return {"id": self.id, "title": self.title, "named": self.named}

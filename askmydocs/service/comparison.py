@@ -1,12 +1,15 @@
 """Compare immutable source files directly. Retrieval is for explaining the diff."""
 
 from difflib import SequenceMatcher
+from itertools import zip_longest
 import re
 
+from askmydocs.pdf import pdf_pages
 from askmydocs.service.rag import citation
+from askmydocs.service.snapshots import Documents
 
 
-def classified(before: dict[str, str], after: dict[str, str]):
+def classified(before: Documents, after: Documents):
     for path in sorted(before.keys() | after.keys()):
         if path not in before:
             yield path, "added"
@@ -20,37 +23,65 @@ def line_list(text: str) -> list[str]:
     return re.split(r"\r\n|\r|\n", text) if text else []
 
 
+def paired_pages(path, before, after):
+    if not isinstance(before, bytes) and not isinstance(after, bytes):
+        yield None, before, after
+        return
+    old = pdf_pages(before, path) if isinstance(before, bytes) else ()
+    new = pdf_pages(after, path) if isinstance(after, bytes) else ()
+    for page, (left, right) in enumerate(zip_longest(old, new, fillvalue=""), start=1):
+        yield page, left, right
+
+
+def diff_citation(version, path, text, first, last, page):
+    if version is None or first == last:
+        return None
+    token = f"lines-{first + 1}-{last}"
+    if page is not None:
+        token = f"page-{page}-{token}"
+    return citation(version, path, text, first + 1, last, token=token, page=page)
+
+
 def file_changes(before, after, earlier=None, later=None, preferred=()):
     changes = []
     preview_budget = 12_000
     preferred = set(preferred)
     ordered = sorted(classified(before, after), key=lambda entry: (entry[0] not in preferred, entry[0]))
     for path, kind in ordered:
-        old, new = line_list(before.get(path, "")), line_list(after.get(path, ""))
         change = {"path": path, "kind": kind, "hunks": [], "truncated": False}
         changes.append(change)
-        # Keep exact file status even when a pathological source is too large for a line preview.
-        if len(old) + len(new) > 20_000 or preview_budget <= 0:
+        if preview_budget <= 0:
             change["truncated"] = True
             continue
-        for op, a, b, c, d in SequenceMatcher(None, old, new).get_opcodes():
-            if op == "equal":
+        for page, left, right in paired_pages(path, before.get(path, ""), after.get(path, "")):
+            if left == right:
                 continue
             if len(change["hunks"]) == 8 or preview_budget <= 0:
                 change["truncated"] = True
                 break
-            old_text = "\n".join(old[a:b])
-            new_text = "\n".join(new[c:d])
-            old_excerpt = old_text[:min(1_600, preview_budget)]
-            preview_budget -= len(old_excerpt) + 100
-            new_excerpt = new_text[:min(1_600, max(0, preview_budget))]
-            preview_budget -= len(new_excerpt) + 100
-            if len(old_text) > len(old_excerpt) or len(new_text) > len(new_excerpt):
+            old, new = line_list(left), line_list(right)
+            if len(old) + len(new) > 20_000:
                 change["truncated"] = True
-            old_cite = citation(earlier, path, old_excerpt, a + 1, b, token=f"lines-{a+1}-{b}") if earlier and a != b else None
-            new_cite = citation(later, path, new_excerpt, c + 1, d, token=f"lines-{c+1}-{d}") if later and c != d else None
-            change["hunks"].append({"before": old_excerpt, "after": new_excerpt,
-                                    "earlier": old_cite, "later": new_cite})
+                continue
+            for op, a, b, c, d in SequenceMatcher(None, old, new).get_opcodes():
+                if op == "equal":
+                    continue
+                if len(change["hunks"]) == 8 or preview_budget <= 0:
+                    change["truncated"] = True
+                    break
+                old_text = "\n".join(old[a:b])
+                new_text = "\n".join(new[c:d])
+                old_excerpt = old_text[:min(1_600, preview_budget)]
+                preview_budget -= len(old_excerpt) + 100
+                new_excerpt = new_text[:min(1_600, max(0, preview_budget))]
+                preview_budget -= len(new_excerpt) + 100
+                if len(old_text) > len(old_excerpt) or len(new_text) > len(new_excerpt):
+                    change["truncated"] = True
+                change["hunks"].append({
+                    "before": old_excerpt, "after": new_excerpt,
+                    "earlier": diff_citation(earlier, path, old_excerpt, a, b, page),
+                    "later": diff_citation(later, path, new_excerpt, c, d, page),
+                })
     return changes
 
 

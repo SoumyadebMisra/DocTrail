@@ -1,18 +1,112 @@
+"""Read documents and preserve source locations for workspace passages."""
+
+from bisect import bisect_right
+from functools import partial
 from pathlib import Path
+import re
+
 from askmydocs.chunking import chunk_text
+from askmydocs.pdf import pdf_pages
+from askmydocs.recursive import recursive_ranges
 
-SUPPORTED_EXTENSIONS = ['.md','.txt']
+TEXT_EXTENSIONS = (".md", ".txt")
+SUPPORTED_EXTENSIONS = (*TEXT_EXTENSIONS, ".pdf")
 
-def load_chunks(folder: Path, max_words: int, overlap_words: int)->list[dict]:
-    files = [entry for entry in folder.rglob('*') if entry.is_file() and entry.suffix.lower() in SUPPORTED_EXTENSIONS]
-    res = []
-    for file in sorted(files):
-        content = file.read_text(encoding='utf-8')
-        chunks = chunk_text(content,max_words=max_words, overlap_words=overlap_words)
-        for i,chunk in enumerate(chunks):
-            res.append({
-                'text': chunk,
-                'source': file.relative_to(folder).as_posix(),
-                'chunk_index': i
-            })
-    return res
+
+MAX_PASSAGES = 2_000
+DEFAULT_MAX_WORDS = 100
+DEFAULT_OVERLAP_WORDS = 20
+
+
+def fixed_ranges(_text, words, *, max_words, overlap_words):
+    for start in range(0, len(words), max_words - overlap_words):
+        end = min(start + max_words, len(words))
+        yield start, end
+        if end == len(words):
+            break
+
+
+def page_passages(text, *, recursive=False, split=None, max_words=DEFAULT_MAX_WORDS, overlap_words=DEFAULT_OVERLAP_WORDS):
+    if max_words <= 0 or not 0 <= overlap_words < max_words:
+        raise ValueError("Require word chunk size > 0 and 0 <= overlap < chunk size.")
+    splitter = split or (recursive_ranges if recursive else fixed_ranges)
+    words = list(re.finditer(r"\S+", text))
+    line_ends = [match.start() for match in re.finditer(r"\r\n|\r|\n", text)]
+    for start, end in splitter(text, words, max_words=max_words, overlap_words=overlap_words):
+        yield {
+            "text": " ".join(word.group() for word in words[start:end]),
+            "start_line": bisect_right(line_ends, words[start].start()) + 1,
+            "end_line": bisect_right(line_ends, words[end - 1].start()) + 1,
+        }
+
+
+def token_windows(offsets, max_tokens, overlap_tokens):
+    """Yield source character ranges and token counts for overlapping token windows."""
+    if max_tokens <= 0 or not 0 <= overlap_tokens < max_tokens:
+        raise ValueError("Require token chunk size > 0 and 0 <= overlap < chunk size.")
+    for start in range(0, len(offsets), max_tokens - overlap_tokens):
+        end = min(start + max_tokens, len(offsets))
+        yield offsets[start][0], offsets[end - 1][1], end - start
+        if end == len(offsets):
+            break
+
+
+def token_passages(text, *, tokenizer, max_tokens, overlap_tokens):
+    offsets = tokenizer(
+        text, add_special_tokens=False, truncation=False, return_offsets_mapping=True, verbose=False,
+    )["offset_mapping"]
+    line_ends = [match.start() for match in re.finditer(r"\r\n|\r|\n", text)]
+    for start, end, _ in token_windows(offsets, max_tokens, overlap_tokens):
+        yield {
+            "text": text[start:end],
+            "start_line": bisect_right(line_ends, start) + 1,
+            "end_line": bisect_right(line_ends, end - 1) + 1,
+        }
+
+
+recursive_page_passages = partial(page_passages, recursive=True)
+
+
+def document_passages(path: str, content: str | bytes, *, text_chunks=page_passages,
+                      pdf_chunks=recursive_page_passages, read_pdf=pdf_pages):
+    is_pdf = isinstance(content, bytes)
+    pages = read_pdf(content, path) if is_pdf else (content,)
+    split = pdf_chunks if is_pdf else text_chunks
+    index = 0
+    for page, text in enumerate(pages, start=1):
+        for chunk in split(text):
+            if is_pdf:
+                chunk["page"] = page
+            yield {**chunk, "source": path, "chunk_index": index}
+            index += 1
+
+
+class PassageLimit(ValueError):
+    pass
+
+
+def snapshot_passages(documents, *, text_chunks=page_passages, pdf_chunks=recursive_page_passages, read_pdf=pdf_pages):
+    chunks = []
+    for path, content in documents.items():
+        for chunk in document_passages(path, content, text_chunks=text_chunks, pdf_chunks=pdf_chunks, read_pdf=read_pdf):
+            if len(chunks) == MAX_PASSAGES:
+                raise PassageLimit(f"The snapshot exceeds the {MAX_PASSAGES:,}-passage indexing limit.")
+            chunks.append(chunk)
+    return chunks
+
+
+def load_chunks(folder: Path, max_words: int, overlap_words: int) -> list[dict]:
+    """Apply configurable windows to text and the workspace's recursive policy to PDFs."""
+    chunks = []
+    for file in sorted(folder.rglob("*")):
+        suffix = file.suffix.lower()
+        if not file.is_file() or suffix not in SUPPORTED_EXTENSIONS:
+            continue
+        source = file.relative_to(folder).as_posix()
+        if suffix == ".pdf":
+            chunks.extend(document_passages(source, file.read_bytes()))
+        else:
+            text = file.read_text(encoding="utf-8")
+            chunks.extend({"text": chunk, "source": source, "chunk_index": index}
+                          for index, chunk in enumerate(chunk_text(text, max_words, overlap_words)))
+    return chunks

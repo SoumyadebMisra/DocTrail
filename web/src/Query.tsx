@@ -36,7 +36,7 @@ function VersionPicker({ selection, close, confirm, busy, problem, retry }: {
 
 export function CitationButton({ item, select }: { item: Citation; select: (item: Citation) => void }) {
   return <button className="citation" onClick={() => select(item)}>
-    {item.number && <strong>[{item.number}]</strong>} {item.version_label} · {item.path} · L{item.start_line}{item.end_line !== item.start_line && `–${item.end_line}`}
+    {item.number && <strong>[{item.number}]</strong>} {item.version_label} · {item.path} · {item.page ? `Page ${item.page} · ` : ""}L{item.start_line}{item.end_line !== item.start_line && `–${item.end_line}`}
   </button>;
 }
 
@@ -67,6 +67,17 @@ function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) =>
         const citation = match && citations.get(Number(match[1]));
         return citation ? <button key={index} className="inline-citation" aria-label={`Open citation ${citation.number} in ${citation.version_label}`} onClick={() => cite(citation)}>{part}</button> : <span key={index}>{part}</span>;
       })}</p>
+      {turn.warning === "output_limit" && turn.citations.length > 0 && <p className="status">The model reached its output token limit. This answer may be incomplete.</p>}
+      {turn.tokens && <details className="evidence">
+        <summary>Token usage{turn.tokens.total_tokens !== null && ` · ${turn.tokens.total_tokens.toLocaleString()} total`}</summary>
+        <p>{turn.tokens.model} · {turn.tokens.input_tokens?.toLocaleString() ?? "Unreported"} input · {turn.tokens.output_tokens?.toLocaleString() ?? "unreported"} output
+          {turn.tokens.reasoning_tokens !== null && ` (${turn.tokens.reasoning_tokens.toLocaleString()} reasoning)`}</p>
+        <p>{turn.tokens.estimated_input.toLocaleString()} estimated input against a {turn.tokens.input_budget.toLocaleString()} prompt budget · {turn.tokens.output_budget.toLocaleString()} output cap</p>
+        {turn.tokens.context_window !== null && <p>Input and output share a {turn.tokens.context_window.toLocaleString()}-token window.</p>}
+        {turn.tokens.model_input_limit !== null && turn.tokens.model_output_limit !== null &&
+          <p>Model limits are {turn.tokens.model_input_limit.toLocaleString()} input and {turn.tokens.model_output_limit.toLocaleString()} output.</p>}
+        <p>Sent {turn.tokens.included_passages} of {turn.tokens.available_passages} evidence passages.</p>
+      </details>}
       {turn.comparison?.map(pair => <section key={pair.before + pair.after} className="comparison">
         <h2>{pair.before} → {pair.after} · {pair.files.length} changed {pair.files.length === 1 ? "file" : "files"}</h2>
         <Changes files={pair.files} cite={cite} />
@@ -87,6 +98,7 @@ export function Query({ project, chatId, versions, cite, action, updateTitle }: 
 }) {
   const root = conversationPath(project, chatId);
   const route = (suffix: string) => conversationPath(project, chatId, suffix);
+  const attempted = useRef<{ question: string } | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>();
   const [selection, setSelection] = useState<Selection>();
   const [question, setQuestion] = useState("");
@@ -127,7 +139,9 @@ export function Query({ project, chatId, versions, cite, action, updateTitle }: 
   async function send(text = question) {
     if (!text.trim() || busy || !conversation) return;
     setSuggesting(false);
-    await request(async () => accept(await api<QueryResult>(route("/query"), post({ question: text }))));
+    const payload = { question: text };
+    attempted.current = payload;
+    await request(async () => accept(await api<QueryResult>(route("/query"), post(payload))));
   }
 
   async function setScope(ids: string[]) {
@@ -154,10 +168,11 @@ export function Query({ project, chatId, versions, cite, action, updateTitle }: 
   function retryIndex() {
     if (!(problem instanceof ApiError) || !problem.versionId) return;
     const failed = problem.versionId;
+    const previous = attempted.current;
     void request(async () => {
       await api(versionPath(project, failed) + "/index", post());
       if (selection?.pending_id) accept(await api<QueryResult>(route("/pending/" + selection.pending_id), post({ version_ids: selection.selected })));
-      else if (question.trim()) accept(await api<QueryResult>(route("/query"), post({ question })));
+      else if (previous) accept(await api<QueryResult>(route("/query"), post(previous)));
     });
   }
 

@@ -1,17 +1,58 @@
 """Server-side answer providers and a cloud smoke test."""
 
 import argparse
+from dataclasses import dataclass
+from functools import partial
+from typing import Callable
 
 from httpx import TransportError
 from ollama import Client, ResponseError
 from openai import APIConnectionError, APIStatusError, OpenAI
 import requests
 from askmydocs.settings import setting
+from askmydocs.token_budget import MAX_OUTPUT_TOKENS, TokenBudget, token_budget
 
 CLOUD_MODELS = ("glm-5.3-flash", "gpt-oss:20b", "gemma4:31b")
 LOCAL_MODELS = ("llama3", "mistral", "gpt-oss:20b", "gpt-oss:120b")
 OPENAI_MODELS = ("gpt-6-luna", "gpt-6.2-sol")
 GEMINI_MODELS = ("gemini-3.1-flash-lite",)
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class Generation:
+    text: str
+    usage: TokenUsage
+    output_limit_reached: bool = False
+
+
+@dataclass(frozen=True)
+class AnswerModel:
+    provider: str
+    name: str
+    budget: TokenBudget
+    request: Callable[[str], str | Generation]
+
+    def __call__(self, prompt: str):
+        return self.request(prompt)
+
+
+def _ollama_usage(input_tokens, output_tokens):
+    total = input_tokens + output_tokens if input_tokens is not None and output_tokens is not None else None
+    return TokenUsage(input_tokens, output_tokens, total)
+
+
+def _output_limit(requested: int) -> int:
+    if requested < 1:
+        raise ValueError("The output token budget must be positive.")
+    return min(requested, MAX_OUTPUT_TOKENS)
 
 
 def model_choices(*, provider: str) -> tuple[str, ...]:
@@ -32,7 +73,9 @@ def model_choices(*, provider: str) -> tuple[str, ...]:
 
 def generate_answer(
     prompt: str, *, model: str, cloud: bool, api_key: str = "",
-) -> str:
+    max_output_tokens: int = MAX_OUTPUT_TOKENS, context_window: int | None = None, with_usage: bool = False,
+) -> str | Generation:
+    options = {"temperature": 0, "num_predict": _output_limit(max_output_tokens)}
     if cloud:
         key = api_key.strip()
         if not key:
@@ -46,19 +89,19 @@ def generate_answer(
             model=model,
             messages=[{"role": "user", "content": prompt}],
             stream=False,
-            options={"temperature": 0},
+            options=options,
         )
-        return response.message.content or ""
+        text = response.message.content or ""
+        if not with_usage:
+            return text
+        return Generation(text, _ollama_usage(response.prompt_eval_count, response.eval_count),
+                          response.done_reason == "length")
 
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"temperature": 0, "num_predict": 160},
-    }
+    if context_window is not None:
+        options["num_ctx"] = context_window
+    payload = {"model": model, "prompt": prompt, "stream": False, "options": options}
     if model.partition(":")[0] == "gpt-oss":
         payload["think"] = "low"
-        payload["options"]["num_predict"] = 768
 
     response = requests.post(
         "http://127.0.0.1:11434/api/generate",
@@ -66,34 +109,55 @@ def generate_answer(
         timeout=(5, 120),
     )
     response.raise_for_status()
-    return response.json()["response"]
+    data = response.json()
+    if not with_usage:
+        return data["response"]
+    return Generation(data["response"], _ollama_usage(data.get("prompt_eval_count"), data.get("eval_count")),
+                      data.get("done_reason") == "length")
 
 
-def generate_openai_answer(prompt: str, *, model: str, api_key: str) -> str:
+def generate_openai_answer(
+    prompt: str, *, model: str, api_key: str, max_output_tokens: int = MAX_OUTPUT_TOKENS, with_usage: bool = False,
+) -> str | Generation:
     key = api_key.strip()
     if not key:
         raise ValueError("Set OPENAI_API_KEY before calling OpenAI.")
 
+    # Leave more of the answer budget for visible text on the built-in models.
+    settings = {}
+    if model == "gpt-6-luna":
+        settings["reasoning"] = {"effort": "none"}
+    elif model == "gpt-6.2-sol":
+        settings["reasoning"] = {"effort": "low"}
     with OpenAI(api_key=key, base_url="https://api.openai.com/v1", timeout=120) as client:
         response = client.responses.create(
             model=model,
             input=prompt,
-            max_output_tokens=768,
+            max_output_tokens=_output_limit(max_output_tokens),
             store=False,
+            **settings,
         )
+    if not with_usage:
         return response.output_text
+    usage = response.usage
+    tokens = TokenUsage(
+        usage.input_tokens, usage.output_tokens, usage.total_tokens,
+        getattr(usage.output_tokens_details, "reasoning_tokens", None),
+    ) if usage else TokenUsage()
+    limit_reached = response.status == "incomplete" and getattr(response.incomplete_details, "reason", None) == "max_output_tokens"
+    return Generation(response.output_text, tokens, limit_reached)
 
 
 def generate_gemini_answer(
-    prompt: str, *, model: str, api_key: str,
-) -> str:
+    prompt: str, *, model: str, api_key: str, max_output_tokens: int = MAX_OUTPUT_TOKENS, with_usage: bool = False,
+) -> str | Generation:
     key = api_key.strip()
     if not key:
         raise ValueError("Set GEMINI_API_KEY before calling Gemini.")
     if model not in GEMINI_MODELS:
         raise ValueError("Select a Gemini model configured for this app.")
 
-    config = {"maxOutputTokens": 512}
+    config = {"maxOutputTokens": _output_limit(max_output_tokens)}
     response = requests.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": key},
@@ -104,9 +168,49 @@ def generate_gemini_answer(
         timeout=(5, 60),
     )
     response.raise_for_status()
-    candidates = response.json().get("candidates") or []
-    parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
-    return "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    data = response.json()
+    candidates = data.get("candidates") or []
+    candidate = candidates[0] if candidates else {}
+    parts = candidate.get("content", {}).get("parts", [])
+    text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    if not with_usage:
+        return text
+    usage = data.get("usageMetadata") or {}
+    input_tokens = usage.get("promptTokenCount")
+    total = usage.get("totalTokenCount")
+    thinking = usage.get("thoughtsTokenCount")
+    visible = usage.get("candidatesTokenCount")
+    output = total - input_tokens if total is not None and input_tokens is not None else (
+        (visible or 0) + (thinking or 0) if visible is not None or thinking is not None else None
+    )
+    return Generation(text, TokenUsage(input_tokens, output, total, thinking),
+                      candidate.get("finishReason") == "MAX_TOKENS")
+
+
+ANSWER_PROVIDERS = {
+    "local": ("Ollama (local)", generate_answer, None),
+    "cloud": ("Ollama Cloud", generate_answer, "OLLAMA_API_KEY"),
+    "gemini": ("Gemini", generate_gemini_answer, "GEMINI_API_KEY"),
+    "openai": ("OpenAI", generate_openai_answer, "OPENAI_API_KEY"),
+}
+
+
+def make_answer_model(provider, model):
+    _, adapter, key_name = ANSWER_PROVIDERS[provider]
+    budget = token_budget(provider, model)
+    options = {}
+    if key_name:
+        key = setting(key_name).strip()
+        if not key:
+            raise ValueError("This answer provider is unavailable. Choose another model.")
+        options["api_key"] = key
+    if provider in {"local", "cloud"}:
+        options["cloud"] = provider == "cloud"
+    if provider == "local":
+        options["context_window"] = budget.context_window
+    return AnswerModel(provider, model, budget, partial(
+        adapter, model=model, max_output_tokens=budget.output_budget, with_usage=True, **options,
+    ))
 
 
 def main() -> None:

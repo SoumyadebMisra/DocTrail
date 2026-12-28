@@ -1,0 +1,20 @@
+ALDERLINE SUPPLY | CUSTOMER CARE ROUTING
+Owner: Customer Experience
+Effective: December 1, 2026
+
+Customer Care responds Monday through Friday, 8 a.m. to 5 p.m. Pacific
+Time, except fulfillment holidays. A received message gets an automated
+acknowledgment. The reply target is one business day.
+
+Use care@alderline.example for direct consumer orders. Include an order
+number when available. For orders awaiting a change, include the current
+order status in the first case note.
+
+Use teams@alderline.example for business quotes, purchase order questions,
+or an organization placing a repeat order. Send one thread per order to
+keep pricing and approval decisions together.
+
+Route warranty cases to Product Quality once the required photos and
+purchase evidence have been received. Route disputes about the timing
+of an issued refund to Finance Operations. The original case owner sends
+the next update to the customer and checks that the customer received it.

@@ -3,10 +3,22 @@ import { BookOpen, FileText, FileUp, FolderClosed, GitBranch, History, LogOut, M
 import { Query, type QueryAction } from "./Query";
 import { ChatSidebar } from "./ChatSidebar";
 import { FileUpdateDialog, type FileAction, type FileUpdate, type SavedVersion } from "./FileUpdate";
-import { zipSync } from "fflate";
+import { zip as compressZip } from "fflate";
 import { api, chatsPath, post, projectPath, versionPath, type Actor, type Citation, type Catalog, type Chat, type Document, type FileRef, type Project, type Session, type Version } from "./api";
 
 export const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
+
+async function folderZip(files: File[]): Promise<Uint8Array> {
+  const entries = await Promise.all(files.map(async file =>
+    [file.webkitRelativePath || file.name, new Uint8Array(await file.arrayBuffer())] as const,
+  ));
+  return new Promise((resolve, reject) => {
+    compressZip(Object.fromEntries(entries), { level: 6 }, (error, archive) => {
+      if (error) reject(error);
+      else resolve(archive);
+    });
+  });
+}
 
 function Avatar({ actor, signOut }: { actor: Actor; signOut: () => void }) {
   const [failed, setFailed] = useState(false);
@@ -80,16 +92,23 @@ export function Preview({ document, citation, close, update }: {
   document: Document; citation?: Citation; close: () => void; update?: (action: FileAction) => void;
 }) {
   const highlighted = useRef<HTMLSpanElement>(null);
-  useEffect(() => { highlighted.current?.scrollIntoView({ block: "nearest" }); }, [document, citation]);
+  const [page, setPage] = useState(citation?.page ?? 1);
+  const currentPage = Math.min(page, document.pages?.length ?? 1);
+  const activeCitation = citation?.page === (document.pages ? currentPage : undefined) ? citation : undefined;
+  useEffect(() => { setPage(citation?.page ?? 1); }, [document, citation]);
+  useEffect(() => { highlighted.current?.scrollIntoView({ block: "nearest" }); }, [document, activeCitation, currentPage]);
   return <aside className="preview" aria-label="File preview">
     <div className="panel-heading"><div><span className="chip">{document.version.label}</span><h2>{document.path}</h2></div><button className="quiet" onClick={close} aria-label="Close preview">×</button></div>
     {update && <div className="file-actions">
       <button onClick={() => update({ operation: "replace", path: document.path })}>Replace file</button>
       <button onClick={() => update({ operation: "remove", path: document.path })}>Remove file</button>
     </div>}
-    <pre className="source">{lines(document.text).map((line, index) => {
-      const selected = citation && index + 1 >= citation.start_line && index + 1 <= citation.end_line;
-      return <span key={index} ref={citation?.start_line === index + 1 ? highlighted : null} className={selected ? "highlight" : undefined}><i>{index + 1}</i>{line || " "}</span>;
+    {document.pages && <label>PDF page <select value={currentPage} onChange={event => setPage(Number(event.target.value))}>
+      {document.pages.map((_, index) => <option key={index} value={index + 1}>{index + 1} of {document.pages!.length}</option>)}
+    </select></label>}
+    <pre className="source">{lines(document.pages?.[currentPage - 1] ?? document.text).map((line, index) => {
+      const selected = activeCitation && index + 1 >= activeCitation.start_line && index + 1 <= activeCitation.end_line;
+      return <span key={index} ref={activeCitation?.start_line === index + 1 ? highlighted : null} className={selected ? "highlight" : undefined}><i>{index + 1}</i>{line || " "}</span>;
     })}</pre>
   </aside>;
 }
@@ -280,14 +299,12 @@ export function Workspace() {
     const fields = new FormData(form);
     try {
       const zip = fields.get("zip") as File;
-      const folder = (fields.getAll("folder") as File[]).filter(file => /\.(md|txt)$/i.test(file.name));
+      const folder = (fields.getAll("folder") as File[]).filter(file => /\.(md|txt|pdf)$/i.test(file.name));
       const budget = session?.actor?.member ? 2 * 1024 * 1024 : 512 * 1024;
       if (zip.size > budget || folder.reduce((total, file) => total + file.size, 0) > budget) throw new Error("This upload exceeds your project limit.");
-      if (folder.length > 100) throw new Error("Choose a folder with up to 100 text files.");
-      const raw = zip.size ? zip : folder.length ? zipSync(Object.fromEntries(await Promise.all(
-        folder.map(async file => [file.webkitRelativePath || file.name, new Uint8Array(await file.arrayBuffer())] as const),
-      )), { level: 6 }) : null;
-      if (!raw) throw new Error("Choose a ZIP or a folder of Markdown and text files.");
+      if (folder.length > 100) throw new Error("Choose a folder with up to 100 files.");
+      const raw = zip.size ? zip : folder.length ? await folderZip(folder) : null;
+      if (!raw) throw new Error("Choose a ZIP or a folder of Markdown, text, or PDF files.");
       const result = await api<Project>("/projects?name=" + encodeURIComponent(String(fields.get("name"))), { method: "POST", body: raw as BodyInit });
       setProjects(previous => [result, ...previous.filter(item => session?.actor?.member && item.id !== result.id)]);
       setProjectId(result.id); setImporting(false);
@@ -362,7 +379,7 @@ export function Workspace() {
         {!catalog && <div className="empty">
           <span className="empty-icon"><MessageSquare size={25} /></span>
           <h1>{loading ? "Opening project…" : "Ask about your documents"}</h1>
-          <p>Import a folder or ZIP of Markdown and text files to start.</p>
+          <p>Import a folder or ZIP of Markdown, text, or PDF files to start.</p>
           <button className="primary" onClick={() => setImporting(true)}><Plus size={17} /> Import project</button>
         </div>}
       </main>

@@ -1,5 +1,6 @@
 """Use Auth0's verified OpenID profile and keep workspace sessions on the server."""
 
+import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import re
@@ -25,7 +26,7 @@ class Session:
     temporary: TemporaryProject | None = None
     conversations: dict = field(default_factory=dict)
     legacy_chat_ids: dict[str, str] = field(default_factory=dict)
-    lock: Lock = field(default_factory=Lock)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class Sessions:

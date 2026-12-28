@@ -1,4 +1,4 @@
-"""Read small UTF-8 document folders and ZIP files into a workspace."""
+"""Read small document folders and ZIP files into a workspace."""
 
 from io import BytesIO
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -51,14 +51,16 @@ def save_documents(files, destination: Path, *, max_bytes: int = MAX_BYTES) -> i
         total_bytes += len(content)
         check_upload_size(total_bytes, max_bytes)
         if len(written) >= MAX_FILES:
-            raise ValueError(f"Upload up to {MAX_FILES} text files per project.")
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError as error:
-            raise ValueError(f"Save {path} as UTF-8 text and try again.") from error
+            raise ValueError(f"Upload up to {MAX_FILES} files per project.")
         target = destination.joinpath(*path.parts)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        if path.suffix.lower() == ".pdf":
+            target.write_bytes(content)
+        else:
+            try:
+                target.write_text(content.decode("utf-8-sig"), encoding="utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(f"Save {path} as UTF-8 text and try again.") from error
         written.add(path)
     return len(written)
 

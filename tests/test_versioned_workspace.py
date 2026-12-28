@@ -1,4 +1,5 @@
 from copy import deepcopy
+import re
 import unittest
 from uuid import uuid4
 
@@ -16,6 +17,12 @@ V1 = "# Returns\nInternational orders can be returned within 30 days.\n"
 EXCEPTION = "An exception applies to overseas clearance orders.\n"
 V2 = "# Returns\nInternational orders can be returned within 45 days.\n"
 ORIGIN = "http://testserver"
+
+
+def fixture_tokenizer():
+    def tokenize(text, **_):
+        return {"offset_mapping": [match.span() for match in re.finditer(r"\S+", text)]}
+    return tokenize
 
 
 class FixtureModel:
@@ -106,7 +113,7 @@ class CopiedStore:
 class WorkspaceApiTests(unittest.TestCase):
     def setUp(self):
         self.store = CopiedStore()
-        self.indexes = Indexes(model=FixtureModel)
+        self.indexes = Indexes(model=FixtureModel, tokenizer=fixture_tokenizer)
         self.prompts = []
         self.app = create_app(catalog=Catalog(self.store), origin=ORIGIN, oidc=False, serve_ui=False,
                               indexes=self.indexes, generate=lambda: self.answer)
@@ -318,6 +325,29 @@ class WorkspaceApiTests(unittest.TestCase):
             self.assertEqual("policies/exceptions.txt" in {file["path"] for file in files}, added_file)
         self.assertEqual(self.client.get("/api/projects/one").json()["versions"][1]["note"],
                          "Added exceptions policy")
+
+    def test_pdf_add_replace_and_remove_preserve_historical_previews(self):
+        from base64 import b64encode
+        from askmydocs.service.snapshots import file_id
+        from tests.test_pdf_workspace import fixture_pdf
+
+        path = "/api/projects/one"
+        filename = "policies/manual.pdf"
+        for revision, operation, code in ((2, "add", "QUASAR-271"), (3, "replace", "QUASAR-429"),
+                                          (4, "remove", None)):
+            payload = {"operation": operation, "expected_revision": revision, "path": filename}
+            if code:
+                payload["pdf_base64"] = b64encode(fixture_pdf(code)).decode("ascii")
+            response = self.client.post(path + "/files/update", json=payload)
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(response.json()["index"], "ready")
+        for version, expected in ((3, "QUASAR-271"), (4, "QUASAR-429"), (5, None)):
+            preview = self.client.get(f"{path}/versions/one:v{version}/files/{file_id(filename)}")
+            if expected:
+                self.assertEqual(preview.status_code, 200, preview.text)
+                self.assertIn(expected, preview.json()["pages"][1])
+            else:
+                self.assertEqual(preview.status_code, 404, preview.text)
 
     def test_file_updates_reject_invalid_paths_and_guests(self):
         path = "/api/projects/one/files/update"

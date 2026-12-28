@@ -9,13 +9,15 @@ from pydantic import BaseModel, Field
 from requests import RequestException
 from starlette.staticfiles import StaticFiles
 
+from askmydocs.pdf import pdf_pages
 from askmydocs.settings import workspace_origin
 from askmydocs.limits import LimitReached, consume
 from askmydocs.projects import ProjectConflict, configured_store
 from askmydocs.service.file_api import register_file_routes
 from askmydocs.service.identity import Sessions, public_profile, setup_oidc
 from askmydocs.service.query_api import register_query_routes, selected_version
-from askmydocs.service.rag import IndexUnavailable
+from askmydocs.service.pipeline import RagOrchestrator, configured_pipeline
+from askmydocs.service.rag import IndexUnavailable, Indexes
 from askmydocs.service.snapshots import Catalog, Unavailable, file_id, project_summary, version_summary
 from askmydocs.uploads import check_upload_size, upload_budget
 
@@ -24,7 +26,8 @@ class ProjectName(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
 
-def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=None, generate=None):
+def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=None, generate=None,
+               pipeline=None, orchestrator=None):
     origin = workspace_origin(origin)
     app = FastAPI(title="DocTrail workspace", docs_url=None, redoc_url=None, openapi_url=None)
     catalog = catalog or Catalog(configured_store())
@@ -101,9 +104,9 @@ def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=N
         return {"ok": True}
 
     @app.get("/api/projects")
-    def projects(request: Request):
+    async def projects(request: Request):
         session = sessions.get(request)
-        return [project_summary(p) for p in catalog.projects(session.actor, session.temporary)]
+        return [project_summary(p) for p in await run_in_threadpool(catalog.projects, session.actor, session.temporary)]
 
     @app.post("/api/projects", status_code=201)
     async def upload(request: Request, name: str):
@@ -114,45 +117,49 @@ def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=N
             check_upload_size(len(data) + len(chunk), upload_budget(member=session.actor.member))
             data.extend(chunk)
 
-        def create():
-            with session.lock:
-                consume(session.actor, "index", catalog.store)
-                project, temporary = catalog.create(session.actor, name, bytes(data))
-                if temporary is not None:
-                    session.temporary = temporary
-                    session.conversations.clear()
-                    session.legacy_chat_ids.clear()
-                return project_summary(project)
-
-        return await run_in_threadpool(create)
+        async with session.lock:
+            await run_in_threadpool(consume, session.actor, "index", catalog.store)
+            project, temporary = await run_in_threadpool(catalog.create, session.actor, name, bytes(data))
+            if temporary is not None:
+                session.temporary = temporary
+                session.conversations.clear()
+                session.legacy_chat_ids.clear()
+            return project_summary(project)
 
     @app.get("/api/projects/{project_id}")
-    def versions(request: Request, project_id: str):
+    async def versions(request: Request, project_id: str):
         session = sessions.get(request)
-        project, available = catalog.versions(session.actor, project_id, session.temporary)
+        project, available = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
         return {"project": project_summary(project), "versions": [version_summary(v) for v in available]}
 
     @app.get("/api/projects/{project_id}/versions/{snapshot_id}/files")
-    def files(request: Request, project_id: str, snapshot_id: str):
+    async def files(request: Request, project_id: str, snapshot_id: str):
         session = sessions.get(request)
-        project, available = catalog.versions(session.actor, project_id, session.temporary)
+        project, available = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
         version = selected_version(available, snapshot_id)
-        documents = catalog.load(session.actor, project, version, session.temporary)
+        documents = await run_in_threadpool(catalog.load, session.actor, project, version, session.temporary)
         return [{"id": file_id(path), "path": path} for path in documents]
 
     @app.get("/api/projects/{project_id}/versions/{snapshot_id}/files/{source_id}")
-    def file(request: Request, project_id: str, snapshot_id: str, source_id: str):
+    async def file(request: Request, project_id: str, snapshot_id: str, source_id: str):
         session = sessions.get(request)
-        project, available = catalog.versions(session.actor, project_id, session.temporary)
+        project, available = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
         version = selected_version(available, snapshot_id)
-        documents = catalog.load(session.actor, project, version, session.temporary)
+        documents = await run_in_threadpool(catalog.load, session.actor, project, version, session.temporary)
         for path, text in documents.items():
             if file_id(path) == source_id:
-                return {"id": source_id, "path": path, "text": text, "version": version_summary(version)}
+                result = {"id": source_id, "path": path, "version": version_summary(version)}
+                if isinstance(text, bytes):
+                    pages = await run_in_threadpool(pdf_pages, text, path)
+                    return {**result, "text": "", "pages": pages}
+                return {**result, "text": text}
         raise Unavailable("This file does not exist in the selected version.")
 
-    indexes = register_query_routes(app, sessions, catalog, indexes=indexes, generate=generate)
-    register_file_routes(app, sessions, catalog, indexes)
+    indexes = indexes or Indexes()
+    pipeline = pipeline or configured_pipeline(indexes, generate=generate)
+    orchestrator = orchestrator or RagOrchestrator(retrieve=indexes.retrieve)
+    register_query_routes(app, sessions, catalog, indexes=indexes, pipeline=pipeline, orchestrator=orchestrator)
+    register_file_routes(app, sessions, catalog, indexes, pipeline)
 
     ui = Path(__file__).resolve().parents[2] / "web" / "dist"
     if serve_ui and ui.is_dir():

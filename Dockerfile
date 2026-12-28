@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY askmydocs/ askmydocs/
 COPY --from=web /build/dist/ web/dist/
 USER appuser
-RUN python -c "from askmydocs.service.rag import default_model; default_model()"
+RUN python -m askmydocs.embedding
 ENV HF_HUB_OFFLINE=1
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://localhost:' + os.getenv('PORT', '8000') + '/api/health', timeout=3)"]

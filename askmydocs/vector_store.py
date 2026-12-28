@@ -31,19 +31,23 @@ def index_chunks(collection, model, chunks: list[dict], *, max_chunks: int | Non
         raise ValueError(f"Upload a smaller folder. The index supports up to {max_chunks:,} passages.")
     if not chunks:
         return 0
-    documents = [c['text'] for c in chunks]
+    upsert_chunks(collection, chunks, model.encode([chunk["text"] for chunk in chunks]))
+    return len(chunks)
+
+
+def upsert_chunks(collection, chunks, embeddings):
+    documents = [chunk["text"] for chunk in chunks]
     ids = [f'{c['source']}#{c['chunk_index']}' for c in chunks]
-    embeddings = model.encode(documents)
     metadatas = [{
         'source': chunk['source'],
         'chunk_index': chunk['chunk_index'],
-        **{key: chunk[key] for key in ('start_line', 'end_line') if key in chunk},
+        **{key: chunk[key] for key in ('start_line', 'end_line', 'page') if key in chunk},
     } for chunk in chunks]
     collection.upsert(ids=ids, 
                       embeddings=embeddings, 
                       documents=documents, 
                       metadatas=metadatas)
-    return len(chunks)
+
 
 def replace_source(collection, model, source: str, text: str) -> int:
     """Upsert the revised source and remove any former trailing chunks."""

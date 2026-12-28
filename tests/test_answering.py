@@ -7,21 +7,22 @@ class BuildPromptTests(unittest.TestCase):
 
         question = "How long do I have to send back an overseas order?"
         context = (
-            "[1] International orders can be returned within 30 days.\n\n"
-            "[2] Standard shipping takes five days."
+            "[Source 1]\nInternational orders can be returned within 30 days.\n\n"
+            "[Source 2]\nStandard shipping takes five days."
         )
 
         prompt = build_prompt(question, context)
 
-        self.assertIn(f"Question:\n{question}", prompt)
-        self.assertIn(f"Passages:\n{context}", prompt)
+        self.assertTrue(prompt.startswith("SYSTEM INSTRUCTIONS:"))
+        self.assertIn(f"USER QUESTION:\n\n{question}", prompt)
+        self.assertIn(f"RETRIEVED EVIDENCE:\n\n{context}", prompt)
 
     def test_includes_the_fallback_sentence(self):
         from askmydocs.answering import build_prompt
 
         prompt = build_prompt(
             "Do you offer free gift wrapping?",
-            "[1] International orders can be returned within 30 days.",
+            "[Source 1]\nInternational orders can be returned within 30 days.",
         )
 
         self.assertIn("I couldn't find that in the documents.", prompt)
@@ -69,11 +70,13 @@ class CitedAnswerTests(unittest.TestCase):
 
         returns = {"source": "returns.md", "chunk_index": 0}
         lookup = {1: returns, 2: {"source": "shipping.txt", "chunk_index": 0}}
-        self.assertEqual(cited_answer("30 days [1].", lookup), ("30 days [1].", {1: returns}))
+        for answer in ("30 days [1].", "30 days [Source 1]."):
+            with self.subTest(answer=answer):
+                self.assertEqual(cited_answer(answer, lookup), ("30 days [1].", {1: returns}))
 
     def test_uses_fallback_for_a_missing_or_invalid_citation(self):
         from askmydocs.answering import FALLBACK, cited_answer
 
-        for answer in ("No gift wrapping.", "30 days [99].", f"Gift wrapping?\n{FALLBACK}"):
+        for answer in ("No gift wrapping.", "30 days [99].", "30 days [Source 99].", f"Gift wrapping?\n{FALLBACK}"):
             with self.subTest(answer=answer):
                 self.assertEqual(cited_answer(answer, {1: {"source": "returns.md"}}), (FALLBACK, {}))

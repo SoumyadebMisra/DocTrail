@@ -16,7 +16,7 @@ class Workspace:
         try:
             count = save_documents(documents, self.root, max_bytes=max_bytes)
             if count == 0 and not allow_empty:
-                raise ValueError("No Markdown or text files were found in that folder.")
+                raise ValueError("No Markdown, text, or PDF files were found in that folder.")
         except Exception:
             self.close()
             raise

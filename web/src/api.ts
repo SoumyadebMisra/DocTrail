@@ -4,7 +4,7 @@ export type Project = { id: string; name: string; expires_at: string; revision: 
 export type Version = { id: string; number: number; label: string; published_at: string; note?: string };
 export type Catalog = { project: Project; versions: Version[] };
 export type FileRef = { id: string; path: string };
-export type Document = FileRef & { text: string; version: Version };
+export type Document = FileRef & { text: string; pages?: string[]; version: Version };
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public versionId?: string) { super(message); }
@@ -31,15 +31,24 @@ export const versionPath = (id: string, version: string) => (
 
 export type Citation = {
   id: string; version_id: string; version_label: string; file_id: string; path: string;
-  text: string; start_line: number; end_line: number; number?: number;
+  text: string; start_line: number; end_line: number; page?: number; number?: number;
 };
 export type Change = { path: string; kind: "added" | "removed" | "modified"; truncated: boolean;
   hunks: { before: string; after: string; earlier: Citation | null; later: Citation | null }[];
 };
 export type Comparison = { before: string; after: string; files: Change[] };
+export type TokenUsage = {
+  provider: string; model: string; context_window: number | null;
+  model_input_limit: number | null; model_output_limit: number | null;
+  input_budget: number; output_budget: number; estimated_input: number;
+  included_passages: number; available_passages: number;
+  input_tokens: number | null; output_tokens: number | null;
+  total_tokens: number | null; reasoning_tokens: number | null;
+};
+
 export type Turn = {
   id: string; question: string; answer: string; evidence: Citation[]; citations: Citation[];
-  versions: Version[]; comparison: Comparison[]; warning: string | null;
+  versions: Version[]; comparison: Comparison[]; warning: string | null; tokens?: TokenUsage;
 };
 export type Picker = {
   kind: "selection"; pending_id: string; question: string; minimum: number;
