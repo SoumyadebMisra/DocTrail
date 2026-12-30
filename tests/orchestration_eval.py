@@ -4,9 +4,9 @@ import argparse
 import asyncio
 from dataclasses import asdict
 import json
+from math import ceil
 from pathlib import Path
 import re
-from statistics import median
 from time import perf_counter
 
 from askmydocs.service.langgraph_pipeline import LangGraphOrchestrator
@@ -48,8 +48,8 @@ async def benchmark(runs, output=None):
     pipeline = configured_pipeline(indexes, generate=lambda: fixture_answer)
     engine = LangGraphOrchestrator(retrieve=indexes.retrieve)
     version = Version("benchmark:v1", 1, "")
-    print(f"Median of {runs} warm runs per case (ms). Real retrieval, deterministic answer fixture.\n")
-    print("| Question | LangGraph | Citations |")
+    print(f"P95 of {runs} warm runs per case (ms). Real retrieval, deterministic answer fixture.\n")
+    print("| Question | LangGraph p95 | Citations |")
     print("| --- | ---: | --- |")
     report = {}
     for label, question, expected in CASES:
@@ -67,8 +67,8 @@ async def benchmark(runs, output=None):
             result = await ask()
             timings.append(1000 * (perf_counter() - start))
             assert result == reference, label
-        elapsed = round(median(timings), 2)
-        report[label] = {"median_ms": elapsed, "result": asdict(reference)}
+        elapsed = sorted(timings)[ceil(0.95 * len(timings)) - 1]
+        report[label] = {"p95_ms": round(elapsed, 3), "runs": runs, "result": asdict(reference)}
         print(f"| {label} | {elapsed:.2f} | {', '.join(expected)} |")
     if output:
         output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -76,7 +76,7 @@ async def benchmark(runs, output=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=int, default=30)
+    parser.add_argument("--runs", type=int, default=200)
     parser.add_argument("--output", type=Path, help="Write timings and expected results for parity checks.")
     args = parser.parse_args()
     if args.runs < 1:

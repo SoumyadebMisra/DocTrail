@@ -1,6 +1,6 @@
 # LangGraph query orchestration
 
-LangGraph handles every DocTrail query. Start FastAPI as usual. The runtime builds one graph when the app starts, and each request supplies its existing authorized snapshot loader. The graph returns the assembled answer, evidence, and citations to the workspace API. Its state stays in process and external tracing is disabled. [LangGraph runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context)
+LangGraph handles every DocTrail query. Start FastAPI as usual. The runtime builds one graph when the app starts, and each request supplies its existing authorized snapshot loader. The graph returns the assembled answer, evidence, and citations to the workspace API. Its state stays in process. The optional LangSmith integration publishes separate timing spans. [LangGraph runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context)
 
 ```mermaid
 flowchart TD
@@ -25,20 +25,25 @@ Run the tests and the benchmark from the repository root.
 
 ```bash
 python -m unittest discover -s tests -v
-HF_HUB_OFFLINE=1 ASK_DOCS_EMBEDDING_MODEL=minilm OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-  python -m tests.orchestration_eval --runs 80 --output /tmp/doctrail-langgraph.json
+LANGSMITH_TRACING=false ASK_DOCS_ROUTER_MODEL='' HF_HUB_OFFLINE=1 \
+  ASK_DOCS_EMBEDDING_MODEL=minilm OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  python -m tests.orchestration_eval --runs 400 --output /tmp/doctrail-langgraph.json
 ```
 
-The benchmark reads the same saved snapshot on every request. It exercises real MiniLM, BM25, RRF, and SQLite with a fixed answer fixture to measure retrieval and orchestration without model-provider latency. The test suite verifies the mixed branches overlap, one snapshot load serves both branches, and the answer model is called once.
+The benchmark reads the same saved snapshot on every request. It exercises real MiniLM, BM25, RRF, and SQLite with a fixed answer fixture. It measures warm retrieval and orchestration separately from storage downloads, cold indexing, model-provider latency, and trace export. P95 is the latency at or below which 95% of the measured runs completed. The runner sorts the samples and uses the nearest rank, rounding up to the next sample when needed. The tests check mixed branch overlap, shared snapshot loading, one generation call, and timing-only trace payloads.
 
-### Local result
+## Read a timing trace
 
-Median milliseconds over 80 warm runs per case. The earlier and current graph ran on the same macOS checkout and fixture, with one CPU thread configured for MiniLM. The full answer, evidence, and citations matched for every case.
+The root span measures the API handler, including project and chat access and saving the turn. The `langgraph` child shows snapshot loading, classification and the retrieval branches. A cold document query adds `build_snapshot_index` with parsing, model loading, vector embedding and BM25 construction. A warm query reuses the index and shows MiniLM plus Chroma and BM25 timings. SQLite has a separate span. Mixed requests can run both branches at once, so the total wall-clock time can be shorter than the sum of the branches. Answer timing distinguishes prompt packing from the model call. [Render setup](11-deployment.md#enable-langsmith-timing-on-render)
 
-| Question | Earlier LangGraph | Shorter graph | Current LangGraph | Reduction |
+## Local results
+
+P95 milliseconds over 400 warm runs per case. All runs used the same Mac, fixture, and one CPU thread for MiniLM. Full answers, evidence, and citations matched. The classifier preview is a separate local experiment. The deployment branch column measures the pushed app code locally with tracing disabled.
+
+| Question | Pre-optimization | Optimized release (`8b6334d`) | Local classifier preview | Deployment branch |
 | --- | ---: | ---: | ---: | ---: |
-| Policy lookup | 5.84 | 5.45 | 5.13 | 12% |
-| Exact count | 4.73 | 4.41 | 1.44 | 70% |
-| Mixed | 9.31 | 9.25 | 5.79 | 38% |
+| Policy lookup | 6.02 | 5.34 | 5.48 | 5.22 |
+| Exact count | 5.21 | 1.68 | 1.83 | 1.64 |
+| Mixed | 10.09 | 5.94 | 6.20 | 5.81 |
 
 Before caching, profiling showed that parsing the sample workbook took about 2.54 ms per request. A cache miss still pays the parse cost. The timings cover the local warm query path.
