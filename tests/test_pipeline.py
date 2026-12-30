@@ -9,7 +9,8 @@ from askmydocs.ingestion import snapshot_passages
 from askmydocs.lexical import lexical_rank
 from askmydocs.service.api import create_app
 from askmydocs.service.conversations import Conversation
-from askmydocs.service.pipeline import RagOrchestrator, configured_pipeline
+from askmydocs.service.langgraph_pipeline import LangGraphOrchestrator
+from askmydocs.service.pipeline import configured_pipeline
 from askmydocs.service.rag import IndexProfile, Indexes, hybrid_search
 from askmydocs.service.snapshots import Catalog, Version, archive_documents
 from askmydocs.token_budget import pack_prompt
@@ -29,7 +30,7 @@ class PipelineTests(TestCase):
         self.indexes = Indexes(model=FixtureModel, tokenizer=fixture_tokenizer, load_passages=self.loader,
                                fused_search=self.fused)
         self.pipeline = configured_pipeline(self.indexes, generate=lambda: self.generate)
-        orchestrator = RagOrchestrator(retrieve=self.indexes.retrieve, context_builder=self.context,
+        orchestrator = LangGraphOrchestrator(retrieve=self.indexes.retrieve, context_builder=self.context,
                                        prompt_builder=self.prompt)
         app = create_app(catalog=Catalog(), origin=ORIGIN, oidc=False, serve_ui=False,
                          indexes=self.indexes, pipeline=self.pipeline, orchestrator=orchestrator)

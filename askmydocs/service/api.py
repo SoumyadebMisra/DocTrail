@@ -17,7 +17,8 @@ from askmydocs.projects import ProjectConflict, configured_store
 from askmydocs.service.file_api import register_file_routes
 from askmydocs.service.identity import Sessions, public_profile, setup_oidc
 from askmydocs.service.query_api import register_query_routes, selected_version
-from askmydocs.service.pipeline import RagOrchestrator, configured_pipeline
+from askmydocs.service.langgraph_pipeline import LangGraphOrchestrator
+from askmydocs.service.pipeline import configured_pipeline
 from askmydocs.service.rag import IndexUnavailable, Indexes
 from askmydocs.service.snapshots import Catalog, Unavailable, file_id, project_summary, version_summary
 from askmydocs.uploads import check_upload_size, upload_budget
@@ -162,7 +163,7 @@ def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=N
 
     indexes = indexes or Indexes()
     pipeline = pipeline or configured_pipeline(indexes, generate=generate)
-    orchestrator = orchestrator or RagOrchestrator(retrieve=indexes.retrieve)
+    orchestrator = orchestrator or LangGraphOrchestrator(retrieve=indexes.retrieve)
     register_query_routes(app, sessions, catalog, indexes=indexes, pipeline=pipeline, orchestrator=orchestrator)
     register_file_routes(app, sessions, catalog, indexes, pipeline)
 
