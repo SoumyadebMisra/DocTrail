@@ -137,6 +137,53 @@ class TableWorkspaceTests(unittest.TestCase):
         self.assertIn("unavailable", invalid.json()["detail"])
         self.answer.assert_not_called()
 
+    @patch("askmydocs.service.query_api.consume")
+    def test_plain_language_count_sum_and_exact_identifier(self, _consume):
+        questions = (
+            ("How many rows are in the Returns sheet?", "4 matching rows", "Returns"),
+            ("Count approved returns received in March 2026.", "2 matching rows in March 2026", "Returns"),
+            ("Add up the amounts for approved returns.", "Sum of Amount: 49.8", "Returns"),
+            ("Show the Returns row with Order ID 00123.", "1 matching row", "Returns"),
+            ('Count rows in "inventory.csv".', "2 matching rows", "CSV"),
+            ('Count rows in the "Returns" sheet in "orders.xlsx".', "4 matching rows", "Returns"),
+        )
+        for question, expected, sheet in questions:
+            with self.subTest(question=question):
+                turn = self.ask(question).raise_for_status().json()["turn"]
+                self.assertIn(expected, turn["answer"])
+                self.assertEqual(turn["citations"][0]["sheet"], sheet)
+                if "Order ID" in question:
+                    self.assertIn('Order ID: "00123"', turn["evidence"][0]["text"])
+        self.answer.assert_not_called()
+
+    @patch("askmydocs.service.query_api.consume")
+    def test_ambiguous_and_unsupported_table_questions_ask_in_chat(self, _consume):
+        questions = (
+            ("Count the rows in the spreadsheet.", "Which spreadsheet and sheet"),
+            ("What's the total in the Returns sheet?", "Which column"),
+            ('Count rows in the "missing.xlsx" workbook.', "couldn’t find that spreadsheet"),
+            ("Count Returns rows where Status != Approved.", "filter by exact values"),
+            ("Show Returns with an Amount greater than 20.", "filter by exact values"),
+            ("Count approved or pending returns.", "filter by exact values"),
+            ("Count approved returns in March 2026 with a manager signature.", "Which rows"),
+        )
+        for question, message in questions:
+            with self.subTest(question=question):
+                turn = self.ask(question).raise_for_status().json()["turn"]
+                self.assertEqual(turn["warning"], "table_clarification")
+                self.assertEqual(turn["citations"], [])
+                self.assertIn(message, turn["answer"])
+        self.answer.assert_not_called()
+
+    def test_quoted_filename_and_sheet_do_not_choose_a_different_version(self):
+        data = archive_documents({"inventory @v9.csv": b"Code,Quantity\n001,7\n"})
+        project = self.client.post("/api/projects?name=Quoted", content=data).raise_for_status().json()["id"]
+        turn = self.client.post(f"/api/projects/{project}/conversation/query", json={
+            "question": '@v1 Count rows in "inventory @v9.csv".',
+        }).raise_for_status().json()["turn"]
+        self.assertIn("1 matching row", turn["answer"])
+        self.assertEqual(turn["citations"][0]["path"], "inventory @v9.csv")
+
     def test_full_table_count_and_preview_pagination(self):
         rows = "Order ID,Status\n" + "".join(f"{number:03},Processed\n" for number in range(120))
         data = archive_documents({"batch.csv": rows})

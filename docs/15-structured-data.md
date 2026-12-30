@@ -8,7 +8,20 @@ Use one table per worksheet, with distinct column names in the first nonblank ro
 
 Plain-language lookup uses the existing hybrid index. Each indexed table passage groups complete rows and repeats the column names alongside values.
 
-For a calculation, open a spreadsheet preview and click **Ask about this table**. It fills in a count question you can edit before sending. The backend evaluates the whole selected sheet using SQLite. A calculation-only question returns the exact result directly. Example chat requests follow.
+Ask for calculations in ordinary language. The router recognizes counts, sums, and exact filters and checks the file, sheet, columns, and filter values against the selected versions. SQLite evaluates the whole selected sheet and returns a cited result. Use **Ask about this table** in a spreadsheet preview to prefill a question with its file and sheet. You can edit the question before sending.
+
+Try these questions with a spreadsheet that has matching sheet and column names.
+
+```text
+How many approved returns did we receive in March 2026?
+Add up the Amount column for approved returns.
+Show the Returns row with Order ID 00123.
+Count approved returns and explain the return policy.
+```
+
+If the target or filter is unclear, DocTrail asks for the missing detail in chat. **Edit question** brings the original wording back to the composer. Exact filters can use matching values from the sheet, such as `Approved` in `Status`. The router asks for clarification when a term matches more than one column or the request needs an unsupported operation.
+
+The `/table` command is also available for explicit control over the file, sheet, and filters.
 
 ```text
 @v1 /table count in "orders.xlsx" sheet "Returns"
@@ -21,7 +34,7 @@ For files with multiple sheets, specify the sheet by name. Join up to five filte
 
 ## Combine documents and tables
 
-Ask `@v1 How many returns did we receive in March 2026, and what does the return policy say?` to use both retrieval paths. A rule-based router splits the recognized calculation and policy clauses. Hybrid search retrieves Markdown, text, and PDF passages for the policy clause. SQLite computes the count over the selected workbook. Both use the same authorized version.
+Ask `@v1 How many returns did we receive in March 2026, and what does the return policy say?` to use both retrieval paths. The router separates the calculation from the policy question. Hybrid search retrieves Markdown, text, and PDF passages for the policy question. SQLite computes the count over the selected workbook. Both use the same authorized version.
 
 ```mermaid
 flowchart LR
@@ -34,6 +47,14 @@ flowchart LR
 ```
 
 Mixed requests pack evidence from both paths before calling the answer model once. Each source keeps its original citation location. If a calculation cannot be resolved, DocTrail explains the gap and can still answer the document part. With no answer model or no answer citing both branches, chat shows the exact result and the available document passages. Use `;` to join a `/table` command with a prose question, for example `@v1 /table count in "orders.xlsx" sheet "Returns"; what does the return policy say?` For formulas beyond the supported natural wording, use the explicit table command.
+
+## Optional model routing
+
+Set `ASK_DOCS_ROUTER_MODEL` to an installed local Ollama model, such as `llama3`, and restart the server to experiment with model routing for requests that the rules leave on ordinary retrieval. This setting is independent of the answer model and works with `ASK_DOCS_BACKEND=search`. Exact routes and clarifications from the rules take precedence. Explicit `/table` commands always use the existing parser.
+
+The router sends the question and the selected snapshots' shared file names, sheet names, and column names to local Ollama. Table rows and document passages stay out of the routing prompt. The model proposes a lookup, a table operation, or both. The backend checks the table and column references before handing a supported count, sum, or filter to SQLite. If the request is ambiguous, specify the sheet and columns with `/table`. If the model is unavailable or returns malformed output, the existing rule-based router handles the request.
+
+Rules remain the default for exact results. The [routing benchmark](17-intent-routing-evaluation.md) compares coverage, incorrect exact results, and latency for the two modes.
 
 ## Server path
 

@@ -9,8 +9,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langsmith import tracing_context
 
+from askmydocs.service.natural_table import route_natural_table
 from askmydocs.service.pipeline import PipelineResult, RagStages, ServerPipeline, TableEvidence
-from askmydocs.service.query_router import QueryRoute
+from askmydocs.service.query_router import QueryRoute, has_table_command
 from askmydocs.service.snapshots import Documents, Version
 from askmydocs.service.telemetry import trace_stage
 
@@ -74,11 +75,19 @@ class LangGraphOrchestrator(RagStages):
         self.graph = workflow.compile()
 
     async def _prepare(self, state: QueryState, runtime: Runtime[QueryDependencies]):
+        question, search_text = state["question"], state["search_text"]
         with trace_stage("route_rules"):
-            route = self.classify(state["question"], state["search_text"])
+            route = self.router(question, search_text)
         load = runtime.context.load_snapshot
         with trace_stage("load_snapshots"):
             snapshots = [(version, await run_in_threadpool(load, version)) for version in state["versions"]]
+        if not has_table_command(question):
+            with trace_stage("route_natural_table"):
+                route = await run_in_threadpool(route_natural_table, question, route, snapshots)
+            planner = runtime.context.pipeline.intent_router
+            if planner is not None and not route.needs_table:
+                with trace_stage("route_model"):
+                    route = await run_in_threadpool(planner, question, search_text, route, snapshots)
         return {"route": route, "snapshots": snapshots}
 
     async def _document_hits(self, state: QueryState, pipeline: ServerPipeline):

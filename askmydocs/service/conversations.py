@@ -7,6 +7,8 @@ from uuid import uuid4
 from askmydocs.service.snapshots import Version
 
 TAG = re.compile(r"(?<![\w@])@v(\d{1,9})(?!\w)", re.IGNORECASE)
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_TAG_OR_QUOTE = re.compile(f"(?P<quoted>{_QUOTED})|{TAG.pattern}", re.IGNORECASE)
 TABLE_COMMAND = re.compile(r"^\s*((?:@v\d{1,9}\s+)*)/table(?:\s|$)", re.IGNORECASE)
 MENTION = re.compile(r"\bversions?\s+(?:v\s*)?(\d{1,9})\b", re.IGNORECASE)
 LIST = re.compile(r"\bversions\s+((?:v?\d{1,9})(?:\s*(?:,|and|&)\s*v?\d{1,9})+)", re.IGNORECASE)
@@ -31,6 +33,10 @@ def clause_splits(question):
                 yield left, right
 
 
+def strip_version_tags(question):
+    return _TAG_OR_QUOTE.sub(lambda match: match["quoted"] or "", question)
+
+
 def version_scope_text(question):
     # The version syntax inside quoted file paths, cells, and filters is table data.
     for left, right in clause_splits(question):
@@ -40,7 +46,7 @@ def version_scope_text(question):
         elif command := TABLE_COMMAND.match(right):
             return f"{left} {command[1]}"
     command = TABLE_COMMAND.match(question)
-    return command[1] if command else question
+    return command[1] if command else re.sub(_QUOTED, " ", question)
 
 
 @dataclass(frozen=True)

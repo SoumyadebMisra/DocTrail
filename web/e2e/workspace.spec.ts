@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { strToU8, zipSync } from "fflate";
 
 const composer = (page: Page) => page.getByRole("combobox", { name: "Ask about your documents" });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Choose query versions" });
@@ -8,6 +9,37 @@ async function ask(page: Page, question: string) {
   await composer(page).fill(question);
   await page.getByRole("button", { name: "Send question" }).click();
 }
+
+test("spreadsheet questions and clarifications use ordinary chat wording", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Continue as guest" }).click();
+  const navigation = page.getByRole("complementary", { name: "Project navigation" });
+  await navigation.getByRole("button", { name: "Import project" }).click();
+  await page.getByLabel("Project name").fill("Spreadsheet questions");
+  await page.getByLabel("ZIP file").setInputFiles({
+    name: "tables.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from(zipSync({
+      "stock.csv": strToU8("SKU,Status\n001,Approved\n002,Pending\n"),
+      "returns.csv": strToU8("Order ID,Status\n010,Approved\n"),
+    })),
+  });
+  await navigation.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(composer(page)).toBeEnabled();
+  await ask(page, "@v1 Count the records in the spreadsheet.");
+  await expect(log(page)).toContainText("Which spreadsheet and sheet should I use?");
+  await log(page).getByRole("button", { name: "Edit question" }).click();
+  await expect(composer(page)).toHaveValue("@v1 Count the records in the spreadsheet.");
+  await navigation.getByRole("button", { name: "stock.csv", exact: true }).click();
+  const preview = page.getByRole("complementary", { name: "File preview" });
+  await preview.getByRole("button", { name: "Ask about this table" }).click();
+  await expect(preview).not.toBeVisible();
+  await expect(composer(page)).toHaveValue('@v1 Count rows in "stock.csv".');
+  await page.getByRole("button", { name: "Send question" }).click();
+  await expect(log(page)).toContainText("2 matching rows");
+  await log(page).getByRole("button", { name: "Open citation 1 in v1" }).click();
+  await expect(preview).toContainText("stock.csv");
+});
 
 test("version picker, citation, and versioned file changes work in the browser", async ({ page }) => {
   await page.goto("/_fixture/member");

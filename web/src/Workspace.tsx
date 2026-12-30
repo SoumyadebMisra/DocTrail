@@ -431,8 +431,12 @@ export function Workspace() {
         update={previewingLatest ? setFileAction : undefined}
         changeTablePage={(sheet, row) => void open(document, citation, { snapshot: document.version.id, sheet, row })}
         askTable={document.table && chatId ? () => {
+          const file = JSON.stringify(document.path);
+          const sheet = JSON.stringify(document.table!.sheet);
+          const target = document.path.toLowerCase().endsWith(".csv") ? file : `the ${sheet} sheet in ${file}`;
           setQueryAction({ id: ++actionId.current, versions: [document.version], compare: false,
-            question: `@${document.version.label} /table count in ${JSON.stringify(document.path)} sheet ${JSON.stringify(document.table!.sheet)}` });
+            question: `@${document.version.label} Count rows in ${target}.` });
+          closePreview();
         } : undefined} />}
       {catalog && canUpdateFiles && fileAction && <FileUpdateDialog action={fileAction} revision={catalog.project.revision}
         notes={session.version_notes_enabled} close={() => setFileAction(undefined)} save={saveFile} refresh={refreshCatalog} />}

@@ -9,8 +9,9 @@ from fastapi.concurrency import run_in_threadpool
 from askmydocs.answering import build_prompt
 from askmydocs.embedding import DEFAULT_EMBEDDING, EMBEDDINGS
 from askmydocs.service.comparison import changed_evidence, compare_snapshots, model_diff
+from askmydocs.service.intent_router import local_intent_router
 from askmydocs.service.rag import GroundedAnswer, IndexPlan, IndexProfile, answer_with_usage, generator
-from askmydocs.service.query_router import TABLE_QUERY_HELP, QueryRoute, route_query
+from askmydocs.service.query_router import TABLE_QUERY_HELP, route_query
 from askmydocs.service.table_queries import calculate_table_answer
 from askmydocs.service.telemetry import trace_stage
 from askmydocs.settings import setting
@@ -21,6 +22,7 @@ from askmydocs.token_budget import pack_prompt
 class ServerPipeline:
     index: IndexPlan
     answer_factory: Callable
+    intent_router: Callable | None = None
 
 
 def configured_pipeline(indexes, *, generate=None):
@@ -28,7 +30,10 @@ def configured_pipeline(indexes, *, generate=None):
     if model not in EMBEDDINGS:
         raise ValueError("ASK_DOCS_EMBEDDING_MODEL must be minilm or multi-qa-minilm.")
     plan = indexes.default_plan(IndexProfile(embedding_model=model))
-    return ServerPipeline(plan, generator if generate is None else generate)
+    return ServerPipeline(
+        plan, generator if generate is None else generate,
+        local_intent_router(setting("ASK_DOCS_ROUTER_MODEL").strip()),
+    )
 
 
 @dataclass(frozen=True)
@@ -56,12 +61,6 @@ class RagStages:
         self.calculate = calculate
         self.router = router
 
-    def classify(self, question, search_text) -> QueryRoute:
-        route = self.router(question, search_text)
-        if route.needs_table_input and route.document_query is None:
-            raise ValueError(TABLE_QUERY_HELP)
-        return route
-
     async def retrieve_documents(self, pipeline, route, version, documents):
         if route.document_query is None:
             return []
@@ -71,7 +70,8 @@ class RagStages:
 
     async def retrieve_table(self, route, snapshots) -> TableEvidence:
         if route.table_query is None:
-            return TableEvidence(problem=TABLE_QUERY_HELP if route.needs_table_input else None)
+            problem = (route.table_problem or TABLE_QUERY_HELP) if route.needs_table_input else None
+            return TableEvidence(problem=problem)
         try:
             with trace_stage("calculate_sqlite"):
                 answer, rows = await run_in_threadpool(self.calculate, route.table_query, snapshots)
@@ -83,6 +83,8 @@ class RagStages:
 
     async def assemble(self, pipeline, *, route, question, history, compare, snapshots, document_hits, table):
         table_answer, table_rows, table_problem = table.answer, table.rows, table.problem
+        if route.document_query is None and table_problem:
+            return PipelineResult([], [], GroundedAnswer(table_problem, [], warning="table_clarification"))
         if route.document_query is None and table_answer is not None:
             return PipelineResult(table_rows, [], table_answer)
 
@@ -126,5 +128,5 @@ class RagStages:
                 )
         elif table_problem:
             answer = GroundedAnswer(f"{answer.text}\n\nExact table result unavailable. {table_problem}",
-                                    answer.citations, answer.warning, answer.tokens)
+                                    answer.citations, answer.warning or "table_clarification", answer.tokens)
         return PipelineResult(evidence, comparisons, answer)

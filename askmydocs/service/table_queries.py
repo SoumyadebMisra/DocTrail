@@ -197,9 +197,11 @@ def _run_table(query, sheet):
     summary = f"{count:,} matching {'row' if count == 1 else 'rows'}"
     if query.operation == "sum":
         summary = f"Sum of {query.column}: {results[0] or '0'} across {summary}"
-    if query.month:
-        month = calendar.month_name[int(query.month[-2:])]
-        period = f"{month} {query.month[:4]}" if len(query.month) == 7 else f"{month} across all years"
+    month_filters = [clause.value for clause in filters if clause.operator == "month"]
+    if len(month_filters) == 1:
+        month_value = month_filters[0]
+        month = calendar.month_name[int(month_value[-2:])]
+        period = f"{month} {month_value[:4]}" if len(month_value) == 7 else f"{month} across all years"
         summary += f" in {period}"
     if preview:
         summary += f". The first {len(preview)} {'match is' if len(preview) == 1 else 'matches are'} in Retrieved evidence"

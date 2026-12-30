@@ -59,7 +59,9 @@ export function Changes({ files, cite }: { files: Change[]; cite?: (item: Citati
   </li>)}</ul>;
 }
 
-function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) => void; persist: (ids: string[]) => void }) {
+function Answer({ turn, cite, persist, edit }: {
+  turn: Turn; cite: (item: Citation) => void; persist: (ids: string[]) => void; edit: (question: string) => void;
+}) {
   const citations = new Map(turn.citations.map(item => [item.number, item]));
   return <article className="turn">
     <p className="question">{turn.question}</p>
@@ -88,6 +90,7 @@ function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) =>
       {turn.evidence.length > 0 && <details className="evidence"><summary>Retrieved evidence</summary>
         {turn.evidence.map(item => <div key={item.id}><CitationButton item={item} select={cite} /><p>{item.text}</p></div>)}
       </details>}
+      {turn.warning === "table_clarification" && <button className="quiet small" onClick={() => edit(turn.question)}>Edit question</button>}
       <button className="quiet small" onClick={() => persist(turn.versions.map(v => v.id))}>Use these versions for follow-ups</button>
     </div>
   </article>;
@@ -208,7 +211,9 @@ export function Query({ project, chatId, versions, cite, action, updateTitle }: 
     <div className="chat-head"><h1>Project chat</h1></div>
     <div className="transcript" ref={transcript} role="log" aria-label="Conversation">
       {!conversation?.turns.length && <div className="empty"><span className="empty-icon"><MessageSquare size={24} /></span><h2>What do you want to verify?</h2><p>Ask a question or type @ to select a saved version.</p></div>}
-      {conversation?.turns.map(turn => <Answer key={turn.id} turn={turn} cite={cite} persist={ids => { void request(() => setScope(ids)); }} />)}
+      {conversation?.turns.map(turn => <Answer key={turn.id} turn={turn} cite={cite}
+        persist={ids => { void request(() => setScope(ids)); }}
+        edit={text => { setQuestion(text); input.current?.focus(); }} />)}
       {busy && <p className="status" role="status">Finding evidence…</p>}
     </div>
     <div className="composer">
@@ -218,7 +223,7 @@ export function Query({ project, chatId, versions, cite, action, updateTitle }: 
         <button className="quiet small" onClick={changePicker}><SlidersHorizontal size={14} /> {conversation?.default.length ? "Change versions" : "Choose versions"}</button>
       </div>
       <form className="ask-form" onSubmit={event => { event.preventDefault(); void send(); }}>
-        <textarea ref={input} aria-label="Ask about your documents" placeholder="Ask a question… Type @ for versions" value={question}
+        <textarea ref={input} aria-label="Ask about your documents" placeholder="Ask about files or spreadsheets… Type @ for versions" value={question}
           maxLength={4000} onChange={event => { setQuestion(event.target.value); setCaret(event.target.selectionStart); setOption(0); setSuggesting(true); }}
           onClick={event => { setCaret(event.currentTarget.selectionStart); setSuggesting(true); }} onKeyDown={key}
           aria-autocomplete="list" role="combobox" aria-expanded={matches.length > 0}

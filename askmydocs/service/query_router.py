@@ -7,7 +7,10 @@ from askmydocs.service.conversations import TABLE_COMMAND, TAG, clause_splits
 from askmydocs.service.table_queries import TableQuery, parse_table_question
 
 
-TABLE_QUERY_HELP = 'Use a table query like /table count in "file.xlsx" sheet "Sheet name", or specify a sum column.'
+TABLE_QUERY_HELP = (
+    'Name the spreadsheet or sheet and what you want to count, add, or find. '
+    'For example, “Count rows in the Returns sheet where Status is Approved.”'
+)
 _TABLE_REFERENCE = re.compile(r"\b(?:sheet|spreadsheet|worksheet|workbook|table|xlsx|csv)\b", re.IGNORECASE)
 _TABLE_OPERATION = re.compile(
     r"\b(?:how many (?:rows|records|entries)|sum of|total (?:amount|cost|value)|"
@@ -20,6 +23,7 @@ class QueryRoute:
     document_query: str | None = None
     table_query: TableQuery | None = None
     needs_table_input: bool = False
+    table_problem: str | None = None
 
     @property
     def needs_table(self) -> bool:
@@ -35,6 +39,13 @@ def _table_or_none(text):
 
 def _needs_table_input(text):
     return bool(_TABLE_REFERENCE.search(text) and _TABLE_OPERATION.search(text))
+
+
+def has_table_command(question):
+    return bool(TABLE_COMMAND.match(question) or any(
+        TABLE_COMMAND.match(left) or TABLE_COMMAND.match(right)
+        for left, right in clause_splits(question)
+    ))
 
 
 def route_query(question: str, search_text: str) -> QueryRoute:

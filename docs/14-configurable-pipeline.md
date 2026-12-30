@@ -13,6 +13,7 @@ Hybrid retrieval combines MiniLM vector search with SQLite FTS5 BM25, then fuses
 
 - `ASK_DOCS_EMBEDDING_MODEL` selects `minilm` (default) or `multi-qa-minilm`. The tokenizer used to set Markdown and text boundaries stays the same for reproducibility.
 - `ASK_DOCS_BACKEND` chooses `search`, `local`, `cloud`, `gemini`, or `openai`. Use `ASK_DOCS_ANSWER_MODEL` to pick a model from that provider's configured list. Hosted model credentials stay in the server environment.
+- `ASK_DOCS_ROUTER_MODEL` optionally uses an installed local Ollama model to plan natural-language table queries. The answer provider is configured separately. [Model routing](15-structured-data.md#optional-model-routing)
 - Backend code can inject a different `IndexProfile`, passage loader, embedder, context builder, prompt renderer, or LLM adapter. Queries, saves, and index retries all use the server's configured pipeline. Its context builder still reserves up to 2,000 output tokens.
 
 The Chroma cache key includes the saved snapshot, chunking policy, and embedding model. A new profile rebuilds derived data from the existing snapshot. Existing chats and citation targets load as before.

@@ -1,10 +1,12 @@
 import asyncio
+import json
 from os import environ
 from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
+import requests
 
 from askmydocs.service.api import create_app
 from askmydocs.service.langgraph_pipeline import LangGraphOrchestrator
@@ -72,6 +74,70 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
         calculate.assert_not_called()
 
 
+    @patch.dict(environ, {"ASK_DOCS_ROUTER_MODEL": "llama3"})
+    @patch("askmydocs.service.intent_router.requests.post")
+    async def test_model_routes_a_natural_language_sum_with_only_schema_metadata(self, post):
+        post.return_value.json.return_value = {"response": json.dumps({
+            "intent": "table",
+            "table": {
+                "operation": "sum", "table_id": 1, "column": "Amount",
+                "filters": [{"column": "Status", "operator": "=", "value": "Approved"}],
+            },
+        })}
+        self.pipeline = configured_pipeline(self.indexes, generate=lambda: self.fail("Exact sum called answer model"))
+        graph = LangGraphOrchestrator(retrieve=self.indexes.retrieve)
+        result = await self.ask(graph, "I need the amounts for approved returns combined.")
+        self.assertIn("Sum of Amount: 49.8", result.answer.text)
+        self.assertEqual(result.answer.citations[0]["sheet"], "Returns")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "llama3")
+        data = json.loads(payload["prompt"])
+        self.assertEqual(data["tables"][0]["columns"], ["Order ID", "Received date", "Amount", "Status"])
+        self.assertNotIn("00123", payload["prompt"])
+        self.assertNotIn("International orders can be returned", payload["prompt"])
+
+    @patch.dict(environ, {"ASK_DOCS_ROUTER_MODEL": "llama3"})
+    @patch("askmydocs.service.intent_router.requests.post")
+    async def test_model_routes_mixed_question_and_validates_table_id(self, post):
+        self.pipeline = configured_pipeline(self.indexes, generate=lambda: fixture_answer)
+        graph = LangGraphOrchestrator(retrieve=self.indexes.retrieve)
+        question = "The March 2026 tally for returns would help alongside the international return policy."
+        plan = {
+            "intent": "hybrid",
+            "document_query": "the international return policy",
+            "table": {"operation": "count", "table_id": 1, "filters": [
+                {"column": "Received date", "operator": "month", "value": "2026-03"},
+            ]},
+        }
+        post.return_value.json.return_value = {"response": json.dumps(plan)}
+        result = await self.ask(graph, question)
+        self.assertEqual([item["path"] for item in result.answer.citations], ["orders.xlsx", "returns.md"])
+        plan["table"]["table_id"] = 999
+        post.return_value.json.return_value = {"response": json.dumps(plan)}
+        result = await self.ask(graph, question)
+        self.assertEqual([item["path"] for item in result.answer.citations], ["returns.md"])
+        self.assertIn("Exact table result unavailable", result.answer.text)
+        plan["document_query"] = "How do we handle cancellations?"
+        post.return_value.json.return_value = {"response": json.dumps(plan)}
+        result = await self.ask(graph, CASES[1][1])
+        self.assertEqual([item["path"] for item in result.answer.citations], ["orders.xlsx"])
+
+    @patch.dict(environ, {"ASK_DOCS_ROUTER_MODEL": "llama3"})
+    @patch("askmydocs.service.intent_router.requests.post", side_effect=requests.Timeout)
+    async def test_model_failure_falls_back_and_explicit_commands_skip_the_model(self, post):
+        self.pipeline = configured_pipeline(self.indexes, generate=lambda: fixture_answer)
+        graph = LangGraphOrchestrator(retrieve=self.indexes.retrieve)
+        explicit = await self.ask(graph, '/table count in "orders.xlsx" sheet "Returns"')
+        self.assertIn("4 matching rows", explicit.answer.text)
+        post.assert_not_called()
+        result = await self.ask(graph, "What is the international return policy?")
+        self.assertEqual([item["path"] for item in result.answer.citations], ["returns.md"])
+        post.assert_called_once()
+        result = await self.ask(graph, CASES[1][1])
+        self.assertIn("2 matching rows in March 2026", result.answer.text)
+        post.assert_called_once()
+
+
 class GraphApiTests(unittest.TestCase):
     def test_workspace_api_uses_langgraph(self):
         generate = Mock(side_effect=fixture_answer)
@@ -90,7 +156,7 @@ class GraphApiTests(unittest.TestCase):
             self.assertTrue(all(item["version_id"] == f"{project}:v1" for item in turn["citations"]))
 
     @patch.dict(environ, {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "test-key",
-                         "LANGSMITH_PROJECT": "test-timings"})
+                         "LANGSMITH_PROJECT": "test-timings", "ASK_DOCS_ROUTER_MODEL": ""})
     @patch("askmydocs.service.telemetry._client")
     def test_mixed_query_exports_timing_only_and_marks_cold_indexing(self, client_factory):
         sink = client_factory.return_value
