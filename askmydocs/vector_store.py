@@ -41,7 +41,7 @@ def upsert_chunks(collection, chunks, embeddings):
     metadatas = [{
         'source': chunk['source'],
         'chunk_index': chunk['chunk_index'],
-        **{key: chunk[key] for key in ('start_line', 'end_line', 'page') if key in chunk},
+        **{key: chunk[key] for key in ('start_line', 'end_line', 'page', 'sheet', 'cell_range') if key in chunk},
     } for chunk in chunks]
     collection.upsert(ids=ids, 
                       embeddings=embeddings, 
@@ -69,23 +69,31 @@ def replace_source(collection, model, source: str, text: str) -> int:
     return collection.count()
 
 
-def search(question: str, collection: chromadb.Collection, model, *, k: int = 3, source: str | None = None) -> list[dict]:
+def search(question: str, collection: chromadb.Collection, model, *, k: int = 3,
+           source: str | None = None, sources: tuple[str, ...] | None = None) -> list[dict]:
     if k < 1:
         raise ValueError("k must be at least 1")
     question = question.strip()
     if not question:
         raise ValueError("Question must not be blank")
 
+    if source is not None and sources is not None:
+        raise ValueError("Filter by a single source or a list of sources.")
     count = collection.count()
-    if count == 0:
+    if not count or sources == ():
         return []
 
+    where = None
+    if source is not None:
+        where = {"source": source}
+    elif sources is not None:
+        where = {"source": {"$in": list(sources)}}
     ques_em = model.encode([question])
     res = collection.query(
         query_embeddings=ques_em,
         include=["documents", "metadatas", "distances"],
         n_results=min(k, count),
-        where={"source": source} if source is not None else None,
+        where=where,
     )
     compiled_chunks = [
         {

@@ -35,8 +35,11 @@ function VersionPicker({ selection, close, confirm, busy, problem, retry }: {
 }
 
 export function CitationButton({ item, select }: { item: Citation; select: (item: Citation) => void }) {
+  const location = item.sheet
+    ? `${item.sheet}!${item.cell_range}`
+    : `${item.page ? `Page ${item.page} · ` : ""}L${item.start_line}${item.end_line !== item.start_line ? `–${item.end_line}` : ""}`;
   return <button className="citation" onClick={() => select(item)}>
-    {item.number && <strong>[{item.number}]</strong>} {item.version_label} · {item.path} · {item.page ? `Page ${item.page} · ` : ""}L{item.start_line}{item.end_line !== item.start_line && `–${item.end_line}`}
+    {item.number && <strong>[{item.number}]</strong>} {item.version_label} · {item.path} · {location}
   </button>;
 }
 
@@ -90,7 +93,7 @@ function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) =>
   </article>;
 }
 
-export type QueryAction = { id: number; versions: Version[]; compare: boolean };
+export type QueryAction = { id: number; versions: Version[]; compare: boolean; question?: string };
 
 export function Query({ project, chatId, versions, cite, action, updateTitle }: {
   project: string; chatId: string; versions: Version[]; cite: (item: Citation) => void; action?: QueryAction;
@@ -153,7 +156,10 @@ export function Query({ project, chatId, versions, cite, action, updateTitle }: 
   useEffect(() => {
     if (!conversation || !action || action.id === handled.current) return;
     handled.current = action.id;
-    if (action.compare) {
+    if (action.question) {
+      setQuestion(action.question);
+      input.current?.focus();
+    } else if (action.compare) {
       const comparison = action.versions.map(v => "@" + v.label).join(" ") + " What changed between these versions?";
       setQuestion(comparison);
       void send(comparison);

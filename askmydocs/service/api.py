@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -10,6 +10,7 @@ from requests import RequestException
 from starlette.staticfiles import StaticFiles
 
 from askmydocs.pdf import pdf_pages
+from askmydocs.tables import is_table, table_preview
 from askmydocs.settings import workspace_origin
 from askmydocs.limits import LimitReached, consume
 from askmydocs.projects import ProjectConflict, configured_store
@@ -141,7 +142,8 @@ def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=N
         return [{"id": file_id(path), "path": path} for path in documents]
 
     @app.get("/api/projects/{project_id}/versions/{snapshot_id}/files/{source_id}")
-    async def file(request: Request, project_id: str, snapshot_id: str, source_id: str):
+    async def file(request: Request, project_id: str, snapshot_id: str, source_id: str,
+                   sheet: str | None = Query(default=None, max_length=80), row: int = Query(default=1, ge=1)):
         session = sessions.get(request)
         project, available = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
         version = selected_version(available, snapshot_id)
@@ -149,6 +151,9 @@ def create_app(*, catalog=None, origin=None, oidc=True, serve_ui=True, indexes=N
         for path, text in documents.items():
             if file_id(path) == source_id:
                 result = {"id": source_id, "path": path, "version": version_summary(version)}
+                if is_table(path):
+                    table = await run_in_threadpool(table_preview, text, path, sheet, row)
+                    return {**result, "text": "", "table": table}
                 if isinstance(text, bytes):
                     pages = await run_in_threadpool(pdf_pages, text, path)
                     return {**result, "text": "", "pages": pages}

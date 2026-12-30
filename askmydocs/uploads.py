@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from stat import S_ISLNK
 from zipfile import BadZipFile, ZipFile
 
-from askmydocs.ingestion import SUPPORTED_EXTENSIONS
+from askmydocs.ingestion import BINARY_EXTENSIONS, SUPPORTED_EXTENSIONS
 
 MAX_FILES = 100
 MAX_BYTES = 2 * 1024 * 1024
@@ -54,7 +54,7 @@ def save_documents(files, destination: Path, *, max_bytes: int = MAX_BYTES) -> i
             raise ValueError(f"Upload up to {MAX_FILES} files per project.")
         target = destination.joinpath(*path.parts)
         target.parent.mkdir(parents=True, exist_ok=True)
-        if path.suffix.lower() == ".pdf":
+        if path.suffix.lower() in BINARY_EXTENSIONS:
             target.write_bytes(content)
         else:
             try:

@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from askmydocs.auth import require_member
+from askmydocs.ingestion import BINARY_EXTENSIONS
 from askmydocs.limits import consume
 from askmydocs.projects import ProjectConflict
 from askmydocs.service.query_api import selected_version
@@ -25,6 +26,7 @@ class FileUpdate(BaseModel):
     expected_revision: int = Field(ge=1)
     path: str = Field(min_length=1, max_length=1024)
     text: str | None = Field(default=None, max_length=MAX_BYTES)
+    file_base64: str | None = Field(default=None, max_length=4 * ((MAX_BYTES + 2) // 3))
     pdf_base64: str | None = Field(default=None, max_length=4 * ((MAX_BYTES + 2) // 3))
     note: str = Field(default="", max_length=240)
 
@@ -35,7 +37,7 @@ def updated_documents(documents: Documents, update: FileUpdate) -> Documents:
         raise ValueError("Use a valid file path.")
     relative = document_path(path)
     if relative is None or relative.as_posix() != path:
-        raise ValueError("Use a relative path to a Markdown, text, or PDF file.")
+        raise ValueError("Use a relative path to a Markdown, text, PDF, XLSX, or CSV file.")
     exists = path in documents
     if update.operation == "add":
         if exists:
@@ -49,15 +51,21 @@ def updated_documents(documents: Documents, update: FileUpdate) -> Documents:
     if update.operation == "remove":
         del updated[path]
     else:
-        if relative.suffix.lower() == ".pdf":
-            if update.pdf_base64 is None or update.text is not None:
-                raise ValueError("Choose a PDF file for this path.")
+        suffix = relative.suffix.lower()
+        if suffix in BINARY_EXTENSIONS:
+            encoded = update.file_base64
+            if update.pdf_base64 is not None:
+                if suffix != ".pdf" or encoded is not None:
+                    raise ValueError(f"Choose a {suffix} file for this path.")
+                encoded = update.pdf_base64
+            if encoded is None or update.text is not None:
+                raise ValueError(f"Choose a {suffix} file for this path.")
             try:
-                text = b64decode(update.pdf_base64, validate=True)
-            except Base64Error as error:
-                raise ValueError("The PDF upload could not be decoded.") from error
+                text = b64decode(encoded, validate=True)
+            except (Base64Error, ValueError) as error:
+                raise ValueError("The file upload could not be decoded.") from error
         else:
-            if update.text is None or update.pdf_base64 is not None:
+            if update.text is None or update.pdf_base64 is not None or update.file_base64 is not None:
                 raise ValueError("Choose a Markdown or plain-text file for this path.")
             text = update.text.removeprefix("\ufeff")
         if exists and documents[path] == text:

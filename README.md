@@ -38,3 +38,5 @@ Run `.venv/bin/python -m unittest discover -s tests -v` and `npm --prefix web ru
 Follow the [deployment guide](docs/11-deployment.md) to start a staging service, configure Auth0 and Supabase, and verify the production container before switching the public link.
 
 See the [backend retrieval policy](docs/14-configurable-pipeline.md) for chunking, embedding, and answer-model configuration.
+
+See [Excel and CSV](docs/15-structured-data.md) for worksheet citations and exact table queries.

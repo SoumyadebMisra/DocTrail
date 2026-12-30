@@ -8,9 +8,11 @@ import re
 from askmydocs.chunking import chunk_text
 from askmydocs.pdf import pdf_pages
 from askmydocs.recursive import recursive_ranges
+from askmydocs.tables import TABLE_EXTENSIONS, is_table, table_passages
 
 TEXT_EXTENSIONS = (".md", ".txt")
-SUPPORTED_EXTENSIONS = (*TEXT_EXTENSIONS, ".pdf")
+BINARY_EXTENSIONS = (".pdf", *TABLE_EXTENSIONS)
+SUPPORTED_EXTENSIONS = (*TEXT_EXTENSIONS, *BINARY_EXTENSIONS)
 
 
 MAX_PASSAGES = 2_000
@@ -69,6 +71,10 @@ recursive_page_passages = partial(page_passages, recursive=True)
 
 def document_passages(path: str, content: str | bytes, *, text_chunks=page_passages,
                       pdf_chunks=recursive_page_passages, read_pdf=pdf_pages):
+    if is_table(path):
+        for index, chunk in enumerate(table_passages(content, path)):
+            yield {**chunk, "source": path, "chunk_index": index}
+        return
     is_pdf = isinstance(content, bytes)
     pages = read_pdf(content, path) if is_pdf else (content,)
     split = pdf_chunks if is_pdf else text_chunks
@@ -103,7 +109,7 @@ def load_chunks(folder: Path, max_words: int, overlap_words: int) -> list[dict]:
         if not file.is_file() or suffix not in SUPPORTED_EXTENSIONS:
             continue
         source = file.relative_to(folder).as_posix()
-        if suffix == ".pdf":
+        if suffix in BINARY_EXTENSIONS:
             chunks.extend(document_passages(source, file.read_bytes()))
         else:
             text = file.read_text(encoding="utf-8")

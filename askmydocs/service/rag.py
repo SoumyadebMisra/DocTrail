@@ -24,6 +24,7 @@ from askmydocs.ingestion import (
 )
 from askmydocs.service.snapshots import Documents, Version, file_id
 from askmydocs.settings import setting
+from askmydocs.tables import is_table
 from askmydocs.token_budget import MAX_PROMPT_TOKENS, pack_prompt
 from askmydocs.vector_store import create_collection, search, upsert_chunks
 
@@ -90,11 +91,11 @@ class SnapshotIndex:
     lexical: sqlite3.Connection | None
 
 
-def hybrid_search(question, index, model):
+def hybrid_search(question, index, model, *, sources=None):
     # Rank the same stored passages in both channels. Fusion uses ranks on one common scale.
-    dense = search(question, index.collection, model, k=HYBRID_CANDIDATES)
+    dense = search(question, index.collection, model, k=HYBRID_CANDIDATES, sources=sources)
     by_id = {hit["id"]: hit for hit in dense}
-    lexical = lexical_rank(index.lexical, question, limit=HYBRID_CANDIDATES)
+    lexical = lexical_rank(index.lexical, question, limit=HYBRID_CANDIDATES, sources=sources)
     ranked = reciprocal_rank_fusion(by_id, lexical)[:3]
     missing = [identifier for identifier in ranked if identifier not in by_id]
     if missing:
@@ -204,7 +205,10 @@ class Indexes:
         async with self.lock:
             await self._build(key, version, documents, plan, chunks)
 
-    async def retrieve(self, version, documents, question, *, plan=None):
+    async def retrieve(self, version, documents, question, *, plan=None, documents_only=False):
+        sources = tuple(path for path in documents if not is_table(path)) if documents_only else None
+        if sources == ():
+            return []
         plan = plan or self.default_plan()
         key = (version.id, plan.profile)
         async with self.lock:
@@ -213,7 +217,8 @@ class Indexes:
                 count = await run_in_threadpool(index.collection.count)
                 if count:
                     model = await run_in_threadpool(plan.embedder)
-                    hits = await run_in_threadpool(self.fused_search, question, index, model)
+                    options = {"sources": sources} if sources is not None else {}
+                    hits = await run_in_threadpool(self.fused_search, question, index, model, **options)
                 else:
                     hits = []
             except Exception as error:
@@ -221,15 +226,19 @@ class Indexes:
                 await self._discard(index)
                 self._failed(key, version, error)
         return [citation(version, hit["source"], hit["text"], hit["start_line"], hit["end_line"],
-                         token=plan.profile.citation_token(hit["chunk_index"], hit.get("page")), page=hit.get("page")) for hit in hits]
+                         token=(f'table-{hit["chunk_index"]}' if "sheet" in hit else
+                                plan.profile.citation_token(hit["chunk_index"], hit.get("page"))),
+                         page=hit.get("page"), sheet=hit.get("sheet"), cell_range=hit.get("cell_range")) for hit in hits]
 
 
-def citation(version: Version, path: str, text: str, start: int, end: int, *, token: str, page: int | None = None) -> dict:
+def citation(version: Version, path: str, text: str, start: int, end: int, *, token: str, page: int | None = None,
+             sheet: str | None = None, cell_range: str | None = None) -> dict:
     source = file_id(path)
     return {"id": f"{version.id}:{source}:{token}", "version_id": version.id,
             "version_label": version.label, "file_id": source, "path": path,
             "text": text, "start_line": start, "end_line": end,
-            **({"page": page} if page is not None else {})}
+            **({"page": page} if page is not None else {}),
+            **({"sheet": sheet, "cell_range": cell_range} if sheet is not None else {})}
 
 
 def generator():

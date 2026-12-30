@@ -4,7 +4,7 @@ import { Query, type QueryAction } from "./Query";
 import { ChatSidebar } from "./ChatSidebar";
 import { FileUpdateDialog, type FileAction, type FileUpdate, type SavedVersion } from "./FileUpdate";
 import { zip as compressZip } from "fflate";
-import { api, chatsPath, post, projectPath, versionPath, type Actor, type Citation, type Catalog, type Chat, type Document, type FileRef, type Project, type Session, type Version } from "./api";
+import { api, chatsPath, post, projectPath, versionPath, type Actor, type Citation, type Catalog, type Chat, type Document, type FileRef, type Project, type Session, type TablePage, type Version } from "./api";
 
 export const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
 
@@ -88,8 +88,49 @@ function FileTree({ tree, active, open, update, folder = "" }: {
 
 export function lines(text: string) { return text.split(/\r\n|\n|\r/); }
 
-export function Preview({ document, citation, close, update }: {
+function TablePreview({ table, citation, changePage, ask }: {
+  table: TablePage; citation?: Citation; changePage: (sheet: string, row: number) => void; ask?: () => void;
+}) {
+  const highlighted = useRef<HTMLTableRowElement>(null);
+  useEffect(() => { highlighted.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [table, citation]);
+  const active = citation?.sheet === table.sheet ? citation : undefined;
+  const headerSelected = active && table.header_row >= active.start_line && table.header_row <= active.end_line;
+  return <>
+    <div className="table-actions">
+      <label>Sheet <select value={table.sheet} onChange={event => changePage(event.target.value, 1)}>
+        {table.sheets.map(name => <option key={name}>{name}</option>)}
+      </select></label>
+      {ask && <button className="quiet" type="button" onClick={ask}>Ask about this table</button>}
+      {active && <span className="chip">{active.sheet}!{active.cell_range}</span>}
+    </div>
+    <div className="table-scroll" tabIndex={0} aria-label="Table rows">
+      <table className="data-table">
+        <thead><tr className={headerSelected ? "highlight" : undefined} ref={headerSelected ? highlighted : null}>
+          <th scope="col">Row</th>{table.columns.map((column, index) =>
+          <th scope="col" key={index}>{column}</th>)}</tr></thead>
+        <tbody>{table.rows.map(row => {
+          const selected = active && row.number >= active.start_line && row.number <= active.end_line;
+          return <tr key={row.number} ref={active?.start_line === row.number ? highlighted : null}
+            className={selected ? "highlight" : undefined}>
+            <th scope="row">{row.number}</th>
+            {table.columns.map((_, index) => <td key={index}>{row.cells[index] ?? ""}</td>)}
+          </tr>;
+        })}</tbody>
+      </table>
+      {!table.rows.length && <p className="status">This sheet has headers and no data rows.</p>}
+    </div>
+    {(table.previous !== null || table.next !== null) && <div className="table-actions">
+      <button type="button" disabled={table.previous === null}
+        onClick={() => { if (table.previous !== null) changePage(table.sheet, table.previous); }}>Previous rows</button>
+      <button type="button" disabled={table.next === null}
+        onClick={() => { if (table.next !== null) changePage(table.sheet, table.next); }}>Next rows</button>
+    </div>}
+  </>;
+}
+
+export function Preview({ document, citation, close, update, changeTablePage, askTable }: {
   document: Document; citation?: Citation; close: () => void; update?: (action: FileAction) => void;
+  changeTablePage?: (sheet: string, row: number) => void; askTable?: () => void;
 }) {
   const highlighted = useRef<HTMLSpanElement>(null);
   const [page, setPage] = useState(citation?.page ?? 1);
@@ -106,10 +147,11 @@ export function Preview({ document, citation, close, update }: {
     {document.pages && <label>PDF page <select value={currentPage} onChange={event => setPage(Number(event.target.value))}>
       {document.pages.map((_, index) => <option key={index} value={index + 1}>{index + 1} of {document.pages!.length}</option>)}
     </select></label>}
-    <pre className="source">{lines(document.pages?.[currentPage - 1] ?? document.text).map((line, index) => {
+    {document.table && changeTablePage ? <TablePreview table={document.table} citation={citation}
+      changePage={changeTablePage} ask={askTable} /> : <pre className="source">{lines(document.pages?.[currentPage - 1] ?? document.text).map((line, index) => {
       const selected = activeCitation && index + 1 >= activeCitation.start_line && index + 1 <= activeCitation.end_line;
       return <span key={index} ref={activeCitation?.start_line === index + 1 ? highlighted : null} className={selected ? "highlight" : undefined}><i>{index + 1}</i>{line || " "}</span>;
-    })}</pre>
+    })}</pre>}
   </aside>;
 }
 
@@ -244,13 +286,15 @@ export function Workspace() {
     setCitation(undefined);
   }
 
-  async function open(file: FileRef, evidence?: Citation) {
-    const snapshot = evidence?.version_id || version?.id;
+  async function open(file: FileRef, evidence?: Citation, tablePage?: { snapshot: string; sheet: string; row: number }) {
+    const snapshot = tablePage?.snapshot ?? evidence?.version_id ?? version?.id;
     if (!snapshot) return;
     const request = ++previewRequest.current;
     setError("");
     try {
-      const source = await api<Document>(versionPath(projectId, snapshot) + "/files/" + file.id);
+      const sheet = tablePage?.sheet ?? evidence?.sheet;
+      const params = sheet ? "?" + new URLSearchParams({ sheet, row: String(tablePage?.row ?? evidence?.start_line ?? 1) }) : "";
+      const source = await api<Document>(versionPath(projectId, snapshot) + "/files/" + file.id + params);
       if (activeProject.current !== projectId || request !== previewRequest.current) return;
       setDocument(source);
       setCitation(evidence);
@@ -299,12 +343,12 @@ export function Workspace() {
     const fields = new FormData(form);
     try {
       const zip = fields.get("zip") as File;
-      const folder = (fields.getAll("folder") as File[]).filter(file => /\.(md|txt|pdf)$/i.test(file.name));
+      const folder = (fields.getAll("folder") as File[]).filter(file => /\.(md|txt|pdf|xlsx|csv)$/i.test(file.name));
       const budget = session?.actor?.member ? 2 * 1024 * 1024 : 512 * 1024;
       if (zip.size > budget || folder.reduce((total, file) => total + file.size, 0) > budget) throw new Error("This upload exceeds your project limit.");
       if (folder.length > 100) throw new Error("Choose a folder with up to 100 files.");
       const raw = zip.size ? zip : folder.length ? await folderZip(folder) : null;
-      if (!raw) throw new Error("Choose a ZIP or a folder of Markdown, text, or PDF files.");
+      if (!raw) throw new Error("Choose a ZIP or a folder of Markdown, text, PDF, XLSX, or CSV files.");
       const result = await api<Project>("/projects?name=" + encodeURIComponent(String(fields.get("name"))), { method: "POST", body: raw as BodyInit });
       setProjects(previous => [result, ...previous.filter(item => session?.actor?.member && item.id !== result.id)]);
       setProjectId(result.id); setImporting(false);
@@ -379,12 +423,17 @@ export function Workspace() {
         {!catalog && <div className="empty">
           <span className="empty-icon"><MessageSquare size={25} /></span>
           <h1>{loading ? "Opening project…" : "Ask about your documents"}</h1>
-          <p>Import a folder or ZIP of Markdown, text, or PDF files to start.</p>
+          <p>Import a folder or ZIP of Markdown, text, PDF, XLSX, or CSV files to start.</p>
           <button className="primary" onClick={() => setImporting(true)}><Plus size={17} /> Import project</button>
         </div>}
       </main>
       {document && <Preview document={document} citation={citation} close={closePreview}
-        update={previewingLatest ? setFileAction : undefined} />}
+        update={previewingLatest ? setFileAction : undefined}
+        changeTablePage={(sheet, row) => void open(document, citation, { snapshot: document.version.id, sheet, row })}
+        askTable={document.table && chatId ? () => {
+          setQueryAction({ id: ++actionId.current, versions: [document.version], compare: false,
+            question: `@${document.version.label} /table count in ${JSON.stringify(document.path)} sheet ${JSON.stringify(document.table!.sheet)}` });
+        } : undefined} />}
       {catalog && canUpdateFiles && fileAction && <FileUpdateDialog action={fileAction} revision={catalog.project.revision}
         notes={session.version_notes_enabled} close={() => setFileAction(undefined)} save={saveFile} refresh={refreshCatalog} />}
     </div>

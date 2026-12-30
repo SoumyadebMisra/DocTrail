@@ -73,6 +73,8 @@ def source_context(passages):
     return "\n\n".join(
         f"[Source {number}]\n{item['version_label']} · {item['path']}"
         + (f" · Page {item['page']}" if "page" in item else "")
+        + (f" · {item['sheet']}!{item['cell_range']}" if "sheet" in item else "")
+        + ("\nComputed table result" if item.get("evidence_kind") == "table_result" else "")
         + f"\n{item['text']}"
         for number, item in enumerate(passages, start=1)
     )
@@ -88,24 +90,28 @@ class PackedPrompt:
 
 def pack_prompt(question, evidence, history, comparison, input_budget, *,
                 render_prompt=build_prompt, render_sources=source_context, count_tokens=estimate_tokens):
-    # Save one passage per version first. Extra evidence then competes in rank order.
+    # Cover each version and, for a mixed question, each available evidence branch.
     candidates = {item["id"]: item for item in evidence}
-    by_version = defaultdict(list)
+    by_scope = defaultdict(list)
     for item in candidates.values():
-        by_version[item.get("version_id") or item["version_label"]].append(item)
+        key = (item.get("version_id") or item["version_label"], item.get("evidence_kind"))
+        by_scope[key].append(item)
 
     chosen = []
     earlier = []
     diffs = []
     comparing = bool(comparison)
-    prompt = render_prompt(question, "", comparing=comparing)
+    prompt_options = {"comparing": comparing}
+    if any(item.get("evidence_kind") == "table_result" for item in candidates.values()):
+        prompt_options["combining"] = True
+    prompt = render_prompt(question, "", **prompt_options)
 
     def fit(passages, turns, changes):
         candidate = render_prompt(question, render_sources(passages), history=turns, comparison=changes,
-                                 comparing=comparing)
+                                  **prompt_options)
         return candidate if count_tokens(candidate) <= input_budget else None
 
-    for hits in by_version.values():
+    for hits in by_scope.values():
         for item in hits:
             if candidate := fit([*chosen, item], earlier, diffs):
                 chosen.append(item)
@@ -115,7 +121,7 @@ def pack_prompt(question, evidence, history, comparison, input_budget, *,
             # Try the smallest complete coverage before giving up on the multi-version answer.
             shortest = [
                 min(group, key=lambda item: count_tokens(render_sources([item])))
-                for group in by_version.values()
+                for group in by_scope.values()
             ]
             candidate = fit(shortest, earlier, diffs)
             if candidate is None:

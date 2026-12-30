@@ -19,7 +19,7 @@ def build_context(hits):
     res_text = '\n\n'.join(res_text_list)
     return res_text, citation_map
 
-def build_prompt(question: str, context: str, *, history=None, comparison=None, comparing=False) -> str:
+def build_prompt(question: str, context: str, *, history=None, comparison=None, comparing=False, combining=False) -> str:
     sections = [
         "SYSTEM INSTRUCTIONS:\n\n"
         "You are a company technical support assistant.\n"
@@ -30,6 +30,12 @@ def build_prompt(question: str, context: str, *, history=None, comparison=None, 
         "Give a concise answer and cite each factual claim with its source ID, such as [Source 1].",
         f"RETRIEVED EVIDENCE:\n\n{context}",
     ]
+    if combining:
+        sections[0] += (
+            "\nThis question combines a table calculation and a document lookup. "
+            "Use computed table results exactly as supplied. "
+            "Use document passages for policy claims. Cite evidence from both in the answer."
+        )
     if comparison or comparing:
         sections[0] += (
             "\nUse the supplied version diffs to check changes. "

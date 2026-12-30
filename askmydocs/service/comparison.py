@@ -1,12 +1,15 @@
 """Compare immutable source files directly. Retrieval is for explaining the diff."""
 
 from difflib import SequenceMatcher
+from hashlib import sha256
+import json
 from itertools import zip_longest
 import re
 
 from askmydocs.pdf import pdf_pages
 from askmydocs.service.rag import citation
 from askmydocs.service.snapshots import Documents
+from askmydocs.tables import cell_text, is_table, read_tables
 
 
 def classified(before: Documents, after: Documents):
@@ -23,23 +26,45 @@ def line_list(text: str) -> list[str]:
     return re.split(r"\r\n|\r|\n", text) if text else []
 
 
-def paired_pages(path, before, after):
-    if not isinstance(before, bytes) and not isinstance(after, bytes):
-        yield None, before, after
-        return
-    old = pdf_pages(before, path) if isinstance(before, bytes) else ()
-    new = pdf_pages(after, path) if isinstance(after, bytes) else ()
-    for page, (left, right) in enumerate(zip_longest(old, new, fillvalue=""), start=1):
-        yield page, left, right
+def table_lines(sheet):
+    if sheet is None:
+        return []
+    size = sheet.rows[-1].number if sheet.rows else sheet.header_row
+    lines = [""] * size
+    lines[sheet.header_row - 1] = json.dumps(sheet.columns, ensure_ascii=False)
+    for row in sheet.rows:
+        lines[row.number - 1] = json.dumps([cell_text(value) for value in row.values], ensure_ascii=False)
+    return lines
 
 
-def diff_citation(version, path, text, first, last, page):
+def paired_sections(path, before, after):
+    if is_table(path):
+        old = {sheet.name: sheet for sheet in read_tables(before, path)} if before else {}
+        new = {sheet.name: sheet for sheet in read_tables(after, path)} if after else {}
+        for name in sorted(old.keys() | new.keys()):
+            left, right = old.get(name), new.get(name)
+            yield table_lines(left), table_lines(right), None, left, right
+    elif isinstance(before, bytes) or isinstance(after, bytes):
+        old = pdf_pages(before, path) if isinstance(before, bytes) else ()
+        new = pdf_pages(after, path) if isinstance(after, bytes) else ()
+        for page, (left, right) in enumerate(zip_longest(old, new, fillvalue=""), start=1):
+            yield line_list(left), line_list(right), page, None, None
+    else:
+        yield line_list(before), line_list(after), None, None, None
+
+
+def diff_citation(version, path, text, first, last, page, sheet):
     if version is None or first == last:
         return None
     token = f"lines-{first + 1}-{last}"
     if page is not None:
         token = f"page-{page}-{token}"
-    return citation(version, path, text, first + 1, last, token=token, page=page)
+    metadata = {}
+    if sheet is not None:
+        key = sha256(sheet.name.encode()).hexdigest()[:12]
+        token = f"sheet-{key}-{token}"
+        metadata = {"sheet": sheet.name, "cell_range": sheet.address(first + 1, last)}
+    return citation(version, path, text, first + 1, last, token=token, page=page, **metadata)
 
 
 def file_changes(before, after, earlier=None, later=None, preferred=()):
@@ -53,13 +78,12 @@ def file_changes(before, after, earlier=None, later=None, preferred=()):
         if preview_budget <= 0:
             change["truncated"] = True
             continue
-        for page, left, right in paired_pages(path, before.get(path, ""), after.get(path, "")):
-            if left == right:
+        for old, new, page, old_sheet, new_sheet in paired_sections(path, before.get(path, ""), after.get(path, "")):
+            if old == new:
                 continue
             if len(change["hunks"]) == 8 or preview_budget <= 0:
                 change["truncated"] = True
                 break
-            old, new = line_list(left), line_list(right)
             if len(old) + len(new) > 20_000:
                 change["truncated"] = True
                 continue
@@ -79,8 +103,8 @@ def file_changes(before, after, earlier=None, later=None, preferred=()):
                     change["truncated"] = True
                 change["hunks"].append({
                     "before": old_excerpt, "after": new_excerpt,
-                    "earlier": diff_citation(earlier, path, old_excerpt, a, b, page),
-                    "later": diff_citation(later, path, new_excerpt, c, d, page),
+                    "earlier": diff_citation(earlier, path, old_excerpt, a, b, page, old_sheet),
+                    "later": diff_citation(later, path, new_excerpt, c, d, page, new_sheet),
                 })
     return changes
 

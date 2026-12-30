@@ -7,10 +7,40 @@ from uuid import uuid4
 from askmydocs.service.snapshots import Version
 
 TAG = re.compile(r"(?<![\w@])@v(\d{1,9})(?!\w)", re.IGNORECASE)
+TABLE_COMMAND = re.compile(r"^\s*((?:@v\d{1,9}\s+)*)/table(?:\s|$)", re.IGNORECASE)
 MENTION = re.compile(r"\bversions?\s+(?:v\s*)?(\d{1,9})\b", re.IGNORECASE)
 LIST = re.compile(r"\bversions\s+((?:v?\d{1,9})(?:\s*(?:,|and|&)\s*v?\d{1,9})+)", re.IGNORECASE)
 COMPARISON = re.compile(r"\b(?:compare|differences?|versus|vs)\b|\bwhat (?:has )?changed\b", re.IGNORECASE)
 AMBIGUOUS = re.compile(r"(?<![\w@])@v(?!\d|\w)|\b(?:another|previous|older|earlier) version\b", re.IGNORECASE)
+
+
+# Quoted paths, column names, and filter values are consumed before clause delimiters.
+_CLAUSES = re.compile(
+    r'''"(?:[^"\\]|\\.)*"|'[^']*'|(?P<split>;|\n+|\?\s+|,?\s+and\s+(?=(?:what|how|why|does|do|is|are|explain|summarize|show|/table)\b))''',
+    re.IGNORECASE,
+)
+_EXTRA = re.compile(r"^\s*(?:also\s+|then\s+)", re.IGNORECASE)
+
+
+def clause_splits(question):
+    for match in _CLAUSES.finditer(question):
+        if match["split"] is not None:
+            left = question[:match.start()].strip()
+            right = _EXTRA.sub("", question[match.end():]).strip()
+            if left and right:
+                yield left, right
+
+
+def version_scope_text(question):
+    # The version syntax inside quoted file paths, cells, and filters is table data.
+    for left, right in clause_splits(question):
+        if command := TABLE_COMMAND.match(left):
+            if not TABLE_COMMAND.match(right):
+                return f"{command[1]} {right}"
+        elif command := TABLE_COMMAND.match(right):
+            return f"{left} {command[1]}"
+    command = TABLE_COMMAND.match(question)
+    return command[1] if command else question
 
 
 @dataclass(frozen=True)
@@ -33,8 +63,9 @@ def references(question: str) -> list[int]:
 
 
 def resolve(question: str, versions: list[Version], default=()) -> Scope:
-    numbers = references(question)
-    compare = bool(COMPARISON.search(question))
+    scope_text = version_scope_text(question)
+    numbers = references(scope_text)
+    compare = bool(COMPARISON.search(scope_text))
     by_number = {version.number: version.id for version in versions}
     if numbers:
         ids = tuple(by_number[number] for number in numbers if number in by_number)
@@ -46,7 +77,7 @@ def resolve(question: str, versions: list[Version], default=()) -> Scope:
         ids = tuple(identifier for identifier in default if identifier in available)
         if len(ids) != len(default):
             return Scope(ids, compare, "A previously selected version is unavailable. Choose the versions to use.")
-    if AMBIGUOUS.search(question):
+    if AMBIGUOUS.search(scope_text):
         return Scope(ids, compare, "Confirm which saved versions you mean.")
     if len(ids) < (2 if compare else 1):
         return Scope(ids, compare, "Choose at least two versions to compare." if compare

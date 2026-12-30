@@ -9,8 +9,10 @@ from uuid import uuid4
 from requests import HTTPError
 
 from askmydocs.auth import Actor, require_member
+from askmydocs.ingestion import BINARY_EXTENSIONS
 from askmydocs.pdf import pdf_pages
 from askmydocs.projects import MAX_SNAPSHOT_BYTES, Project, ProjectStore
+from askmydocs.tables import is_table, read_tables
 from askmydocs.uploads import upload_budget, zipped_documents
 from askmydocs.workspace import Workspace
 
@@ -79,7 +81,7 @@ def read_archive(data: bytes, *, member=True) -> Documents:
         documents = {}
         for path in workspace.files():
             data = workspace.file(path).read_bytes()
-            documents[path] = data if PurePosixPath(path).suffix.lower() == ".pdf" else data.decode("utf-8")
+            documents[path] = data if PurePosixPath(path).suffix.lower() in BINARY_EXTENSIONS else data.decode("utf-8")
         return documents
     finally:
         workspace.close()
@@ -94,6 +96,8 @@ def checked_import(data: bytes, *, member: bool) -> bytes:
         for path in workspace.files():
             if PurePosixPath(path).suffix.lower() == ".pdf":
                 pdf_pages(workspace.file(path).read_bytes(), path)
+            elif is_table(path):
+                read_tables(workspace.file(path).read_bytes(), path)
         return workspace.archive()
     finally:
         workspace.close()

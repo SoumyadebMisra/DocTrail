@@ -183,3 +183,11 @@ dialog fieldset { border: 1px solid var(--line); }
 .tree .folder-add { margin-inline-start: .25rem; width: auto; color: var(--accent); }
 .save-result { margin: 1rem; padding: .8rem; display: grid; gap: .7rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); }
 .preview .source { max-height: calc(100dvh - 9rem); }
+
+.table-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-block: .5rem; }
+.table-scroll { overflow: auto; max-height: 65vh; border: 1px solid var(--line); border-radius: .5rem; }
+.data-table { border-collapse: collapse; width: 100%; font-size: .84rem; }
+.data-table th, .data-table td { text-align: left; vertical-align: top; padding: .45rem .65rem; border-bottom: 1px solid var(--line); }
+.data-table td { min-width: 6rem; max-width: 22rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.data-table thead th { position: sticky; top: 0; background: var(--panel); }
+.data-table .highlight, .data-table thead .highlight th { background-color: var(--surface-hover, var(--line)); }
