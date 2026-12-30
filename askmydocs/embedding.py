@@ -14,6 +14,15 @@ _MODELS = {}
 _MODEL_LOCK = Lock()
 
 
+def _model_source(model_id):
+    from huggingface_hub import constants, snapshot_download
+
+    if constants.HF_HUB_OFFLINE:
+        # A cached directory avoids the Hub revision check in SentenceTransformer.
+        return snapshot_download(model_id, local_files_only=True)
+    return model_id
+
+
 def load_embedding(key):
     from sentence_transformers import SentenceTransformer
 
@@ -22,7 +31,7 @@ def load_embedding(key):
         if key not in _MODELS:
             # Free the previous model before loading weights for the next one.
             _MODELS.clear()
-            _MODELS[key] = SentenceTransformer(model_id, device="cpu")
+            _MODELS[key] = SentenceTransformer(_model_source(model_id), device="cpu")
         return _MODELS[key]
 
 
@@ -35,7 +44,7 @@ def default_tokenizer():
     # Keep text boundaries comparable to the 256/32 MiniLM retrieval experiment.
     from transformers import AutoTokenizer
 
-    return AutoTokenizer.from_pretrained(EMBEDDINGS[DEFAULT_EMBEDDING][1], use_fast=True)
+    return AutoTokenizer.from_pretrained(_model_source(EMBEDDINGS[DEFAULT_EMBEDDING][1]), use_fast=True)
 
 
 if __name__ == "__main__":

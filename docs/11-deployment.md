@@ -8,6 +8,8 @@ The [Render Blueprint](../render.yaml) builds the container from `workspace-depl
 
 Render Free sleeps after 15 minutes without traffic, and waking it can take about a minute. A restart clears temporary projects, guest chats and indexes. Saved versions remain in Supabase, and their indexes rebuild on demand. [Render Free limits](https://render.com/docs/free)
 
+Keep `HF_HUB_OFFLINE=1` in the deployed image. The Docker build downloads both supported embedding models, and the server loads their cached snapshots by local path. The older message about falling back to a cached commit was expected when weights subsequently loaded. If Render restarts the instance, compare the restart timestamp with the service's Events, memory graph and health check logs. An out-of-memory event or exit code 137 can help distinguish a memory limit from a deploy or health check. [Render troubleshooting](https://render.com/docs/troubleshooting-deploys)
+
 1. Create a Blueprint in Render using this repository and the `workspace-deployment` branch. Keep its generated `WORKSPACE_OIDC_SECRET` and enter the Auth0 and Supabase values in Render's environment settings.
 2. Register the exact Render HTTPS URL plus `/auth/callback` in Auth0. For a custom domain set `WORKSPACE_ORIGIN` to its HTTPS origin. Add the new callback before retiring an old one.
 3. Use a separate Supabase project for staging. Apply migrations 001 through 003 and copy disposable project rows and ZIPs with the same owner keys, object paths and revisions. Apply 004 and enable `WORKSPACE_VERSION_NOTES=true` if testing saved notes. Apply 005 before deploying saved chat history and 006 before deploying chat deletion. Configure cleanup for the staging project.
