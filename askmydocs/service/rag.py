@@ -134,9 +134,6 @@ class Indexes:
         return IndexPlan(profile, load_chunks, embedder)
 
     async def _index(self, key, documents, chunks, plan):
-        if key in self.collections:
-            self.collections.move_to_end(key)
-            return self.collections[key]
         if self.client is None:
             self.client = await run_in_threadpool(chromadb.EphemeralClient)
         if chunks is None:
@@ -184,6 +181,10 @@ class Indexes:
         raise IndexUnavailable(version) from error
 
     async def _build(self, key, version, documents, plan, chunks=None):
+        # Callers hold the index lock. A ready index needs no background build task.
+        if key in self.collections:
+            self.collections.move_to_end(key)
+            return self.collections[key]
         self.building.add(key)
         # A disconnected client can stop waiting while the snapshot build finishes safely.
         build = asyncio.create_task(self._index(key, documents, chunks, plan))
@@ -214,13 +215,13 @@ class Indexes:
         async with self.lock:
             index = await self._build(key, version, documents, plan)
             try:
-                count = await run_in_threadpool(index.collection.count)
-                if count:
-                    model = await run_in_threadpool(plan.embedder)
-                    options = {"sources": sources} if sources is not None else {}
-                    hits = await run_in_threadpool(self.fused_search, question, index, model, **options)
-                else:
-                    hits = []
+                hits = []
+                if index.lexical is not None:
+                    def search_ready_index():
+                        options = {"sources": sources} if sources is not None else {}
+                        return self.fused_search(question, index, plan.embedder(), **options)
+
+                    hits = await run_in_threadpool(search_ready_index)
             except Exception as error:
                 self.collections.pop(key, None)
                 await self._discard(index)

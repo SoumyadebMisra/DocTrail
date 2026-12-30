@@ -4,6 +4,7 @@ import csv
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from functools import lru_cache
 from io import BytesIO, StringIO
 import json
 from pathlib import PurePosixPath
@@ -20,6 +21,7 @@ MAX_COLUMNS = 40
 MAX_SHEETS = 12
 MAX_CELLS = 30_000
 MAX_WORKBOOK_EXPANDED = 12 * 1024 * 1024
+MAX_CACHED_WORKBOOK_BYTES = 256 * 1024
 MAX_TABLE_TEXT = 2 * 1024 * 1024
 PREVIEW_ROWS = 50
 ROWS_PER_PASSAGE = 5
@@ -101,17 +103,23 @@ def _workbook_rows(values, formulas):
 
 
 def read_tables(content: bytes, path: str) -> tuple[Sheet, ...]:
-    budget = [0, 0]
     if PurePosixPath(path).suffix.lower() == ".csv":
         try:
             csv_text = content.decode("utf-8-sig")
-            sheet = _sheet("CSV", csv.reader(StringIO(csv_text, newline=""), strict=True), path, budget)
+            sheet = _sheet("CSV", csv.reader(StringIO(csv_text, newline=""), strict=True), path, [0, 0])
         except (UnicodeDecodeError, csv.Error) as error:
             raise ValueError(f"Upload {path} as a readable, comma-delimited UTF-8 CSV.") from error
         if sheet is None:
             raise ValueError(f"{path} has no table headers.")
         return (sheet,)
 
+    if len(content) <= MAX_CACHED_WORKBOOK_BYTES:
+        return _cached_workbook(content, path)
+    return _read_workbook(content, path)
+
+
+def _read_workbook(content, path):
+    budget = [0, 0]
     try:
         with ZipFile(BytesIO(content)) as archive:
             members = archive.infolist()
@@ -136,6 +144,10 @@ def read_tables(content: bytes, path: str) -> tuple[Sheet, ...]:
     if not sheets:
         raise ValueError(f"{path} has no table headers.")
     return tuple(sheets)
+
+
+# Immutable rows can be reused by later filters over identical, already-authorized bytes.
+_cached_workbook = lru_cache(maxsize=4)(_read_workbook)
 
 
 def row_text(sheet: Sheet, row: TableRow) -> str:

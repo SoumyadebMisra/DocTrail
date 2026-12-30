@@ -2,12 +2,12 @@ import base64
 from datetime import date
 from io import BytesIO
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from fastapi import Request, Response
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from askmydocs.auth import Actor
 from askmydocs.service.api import create_app
@@ -56,6 +56,23 @@ class TableTests(unittest.TestCase):
         self.assertEqual(preview["rows"][-1]["cells"][2], "Formula result unavailable")
         csv = read_tables(b'Code,Name\n007,"Two\nlines"\n\n008,Other', "codes.csv")[0]
         self.assertEqual([(r.number, r.values[0]) for r in csv.rows], [(2, "007"), (4, "008")])
+
+    def test_cached_workbook_uses_file_bytes_and_skips_large_inputs(self):
+        original = workbook_bytes(12.34)
+        changed = workbook_bytes(56.78)
+        path = "cached.xlsx"
+        with patch("askmydocs.tables.load_workbook", wraps=load_workbook) as load:
+            rows = read_tables(original, path)
+            self.assertIs(rows, read_tables(bytes(bytearray(original)), path))
+            self.assertEqual(load.call_count, 2)
+            newer = read_tables(changed, path)
+            self.assertEqual(newer[0].rows[0].values[2], 56.78)
+            self.assertEqual(load.call_count, 4)
+
+            with patch("askmydocs.tables.MAX_CACHED_WORKBOOK_BYTES", 1):
+                self.assertEqual(read_tables(original, path), rows)
+                self.assertEqual(read_tables(original, path), rows)
+            self.assertEqual(load.call_count, 8)
 
     def test_changes_identify_saved_sheet_and_cell_addresses(self):
         changes = file_changes({"orders.xlsx": workbook_bytes()}, {"orders.xlsx": workbook_bytes(60)},
