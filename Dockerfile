@@ -7,12 +7,13 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 WORKDIR /workspace
-ENV PYTHONUNBUFFERED=1 HF_HOME=/workspace/model-cache
+ENV PYTHONUNBUFFERED=1 HF_HOME=/workspace/model-cache \
+    ASK_DOCS_EMBEDDING_BACKEND=onnx OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt \
+COPY requirements-runtime.txt ./
+RUN pip install --no-cache-dir -r requirements-runtime.txt \
     && useradd --create-home appuser \
     && install -d -o appuser -g appuser /workspace/model-cache
 COPY askmydocs/ askmydocs/

@@ -1,7 +1,10 @@
 """Server-approved text embedders, loaded as needed rather than at startup."""
 
 from functools import lru_cache
+from pathlib import Path
 from threading import Lock
+
+from askmydocs.settings import setting
 
 DEFAULT_EMBEDDING = "minilm"
 EMBEDDINGS = {
@@ -15,24 +18,32 @@ _MODEL_LOCK = Lock()
 
 
 def _model_source(model_id):
-    from huggingface_hub import constants, snapshot_download
+    from huggingface_hub import constants, hf_hub_download
 
     if constants.HF_HUB_OFFLINE:
         # A cached directory avoids the Hub revision check in SentenceTransformer.
-        return snapshot_download(model_id, local_files_only=True)
+        config = hf_hub_download(model_id, "config.json", local_files_only=True)
+        return str(Path(config).parent)
     return model_id
 
 
 def load_embedding(key):
-    from sentence_transformers import SentenceTransformer
-
+    backend = setting("ASK_DOCS_EMBEDDING_BACKEND", "torch")
     model_id = EMBEDDINGS[key][1]
+    cache_key = (key, backend)
     with _MODEL_LOCK:
-        if key not in _MODELS:
+        if cache_key not in _MODELS:
             # Free the previous model before loading weights for the next one.
             _MODELS.clear()
-            _MODELS[key] = SentenceTransformer(_model_source(model_id), device="cpu")
-        return _MODELS[key]
+            if backend == "onnx":
+                from askmydocs.onnx_embedding import MiniLMOnnx
+
+                _MODELS[cache_key] = MiniLMOnnx(model_id)
+            else:
+                from sentence_transformers import SentenceTransformer
+
+                _MODELS[cache_key] = SentenceTransformer(_model_source(model_id), device="cpu")
+        return _MODELS[cache_key]
 
 
 def default_model():
@@ -42,11 +53,22 @@ def default_model():
 @lru_cache(maxsize=1)
 def default_tokenizer():
     # Keep text boundaries comparable to the 256/32 MiniLM retrieval experiment.
+    model_id = EMBEDDINGS[DEFAULT_EMBEDDING][1]
+    if setting("ASK_DOCS_EMBEDDING_BACKEND") == "onnx":
+        from askmydocs.onnx_embedding import chunk_tokenizer
+
+        return chunk_tokenizer(model_id)
     from transformers import AutoTokenizer
 
-    return AutoTokenizer.from_pretrained(_model_source(EMBEDDINGS[DEFAULT_EMBEDDING][1]), use_fast=True)
+    return AutoTokenizer.from_pretrained(_model_source(model_id), use_fast=True)
 
 
 if __name__ == "__main__":
-    for embedding in EMBEDDINGS:
-        load_embedding(embedding)
+    if setting("ASK_DOCS_EMBEDDING_BACKEND") == "onnx":
+        from askmydocs.onnx_embedding import model_snapshot
+
+        for _, model_id in EMBEDDINGS.values():
+            model_snapshot(model_id)
+    else:
+        for embedding in EMBEDDINGS:
+            load_embedding(embedding)

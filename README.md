@@ -14,7 +14,7 @@ cp -n .env.example .env
 .venv/bin/python -m uvicorn askmydocs.service.api:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-Run `npm --prefix web run dev` in another terminal and open `http://localhost:5173`. Choose **Continue as guest**, import the `company-doc` folder, and ask “How long do I have to send back an overseas order?” Choose **v1** when prompted. The first query loads the embedding model.
+Run `npm --prefix web run dev` from the repository root in another terminal and open `http://localhost:5173`. For guest testing, use `WORKSPACE_ORIGIN=http://localhost:5173` and `ASK_DOCS_BACKEND=search` in `.env`. Choose **Continue as guest**, import the `company-doc` folder, and ask “How long do I have to send back an overseas order?” Choose **v1** when prompted. The first query loads the embedding model. Guest search requires no provider key.
 
 For member access, configure [Auth0](docs/04-auth.md) and [private project storage](docs/05-persistence.md). The API also enforces the existing [usage limits](docs/07-rate-limits.md) and [version and upload budgets](docs/08-versions.md).
 

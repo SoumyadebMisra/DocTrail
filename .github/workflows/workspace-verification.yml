@@ -9,6 +9,7 @@ on:
       - 'tests/**'
       - 'web/**'
       - 'requirements.txt'
+      - 'requirements-runtime.txt'
       - 'Dockerfile'
       - 'scripts/smoke_workspace.py'
       - '.github/workflows/workspace-verification.yml'
@@ -30,7 +31,9 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-runtime.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -68,7 +71,6 @@ jobs:
           docker run --detach --name workspace-smoke --memory 512m --memory-swap 512m --cpus 0.1 \
             --publish 127.0.0.1:18080:10000 \
             --env PORT=10000 --env WEB_CONCURRENCY=2 --env WORKSPACE_ORIGIN=http://127.0.0.1:18080 \
-            --env OMP_NUM_THREADS=1 --env MKL_NUM_THREADS=1 --env TOKENIZERS_PARALLELISM=false \
             doctrail:smoke
           python3 scripts/smoke_workspace.py http://127.0.0.1:18080
           docker stats --no-stream --format '{{.MemUsage}}' workspace-smoke
