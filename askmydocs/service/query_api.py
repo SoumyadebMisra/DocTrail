@@ -10,6 +10,7 @@ from askmydocs.limits import consume
 from askmydocs.service.chat_history import create_chat, delete_chat, list_chats, open_chat, save_chat
 from askmydocs.service.conversations import Pending, Scope, TAG, confirm, resolve
 from askmydocs.service.snapshots import Unavailable, version_summary
+from askmydocs.service.telemetry import trace_query, trace_stage
 
 
 def selected_version(versions, snapshot_id: str):
@@ -49,12 +50,16 @@ def picker(conversation, versions, scope, *, message=None):
 
 def register_query_routes(app, sessions, catalog, *, indexes, pipeline, orchestrator):
     async def current(session, project_id, chat_id):
-        project, versions = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
-        conversation = await run_in_threadpool(open_chat, session, project, catalog.store, str(chat_id) if chat_id else None)
+        with trace_stage("load_project_and_chat"):
+            project, versions = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
+            conversation = await run_in_threadpool(
+                open_chat, session, project, catalog.store, str(chat_id) if chat_id else None,
+            )
         return project, versions, conversation
 
     async def run_query(session, project, versions, conversation, question, scope):
-        await run_in_threadpool(consume, session.actor, "ask", catalog.store)
+        with trace_stage("check_query_budget"):
+            await run_in_threadpool(consume, session.actor, "ask", catalog.store)
         selected = [selected_version(versions, identifier) for identifier in scope.ids]
         # Keep prior text as conversational context; always retrieve against this message's selection.
         clean = TAG.sub("", question).strip() or question
@@ -153,6 +158,7 @@ def register_query_routes(app, sessions, catalog, *, indexes, pipeline, orchestr
             return {"default": conversation.default}
 
     @app.post("/api/projects/{project_id}/conversation/query")
+    @trace_query("workspace.query")
     async def query(request: Request, project_id: str, payload: Question, chat_id: UUID | None = None):
         question = payload.question.strip()
         if not question:
@@ -168,10 +174,12 @@ def register_query_routes(app, sessions, catalog, *, indexes, pipeline, orchestr
                 result = picker(conversation, versions, scope)
             else:
                 result = await attempt(session, project, versions, conversation, question, scope)
-            await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
+            with trace_stage("save_chat"):
+                await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
             return {**result, "chat_title": conversation.title}
 
     @app.post("/api/projects/{project_id}/conversation/pending/{pending_id}")
+    @trace_query("workspace.confirm_query")
     async def confirm_query(request: Request, project_id: str, pending_id: str, selection: Selection, chat_id: UUID | None = None):
         session = sessions.get(request)
         async with session.lock:
@@ -198,7 +206,8 @@ def register_query_routes(app, sessions, catalog, *, indexes, pipeline, orchestr
                                    Scope(ids, scope.comparison))
             if result["kind"] == "answer":
                 conversation.last_confirmation = (pending_id, result)
-            await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
+            with trace_stage("save_chat"):
+                await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
             return {**result, "chat_title": conversation.title}
 
     @app.get("/api/projects/{project_id}/versions/{snapshot_id}/index")

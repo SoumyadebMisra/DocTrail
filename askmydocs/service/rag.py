@@ -23,6 +23,7 @@ from askmydocs.ingestion import (
     DEFAULT_MAX_WORDS, DEFAULT_OVERLAP_WORDS, PassageLimit, page_passages, snapshot_passages, token_passages,
 )
 from askmydocs.service.snapshots import Documents, Version, file_id
+from askmydocs.service.telemetry import trace_stage
 from askmydocs.settings import setting
 from askmydocs.tables import is_table
 from askmydocs.token_budget import MAX_PROMPT_TOKENS, pack_prompt
@@ -93,9 +94,11 @@ class SnapshotIndex:
 
 def hybrid_search(question, index, model, *, sources=None):
     # Rank the same stored passages in both channels. Fusion uses ranks on one common scale.
-    dense = search(question, index.collection, model, k=HYBRID_CANDIDATES, sources=sources)
+    with trace_stage("minilm_and_chroma"):
+        dense = search(question, index.collection, model, k=HYBRID_CANDIDATES, sources=sources)
     by_id = {hit["id"]: hit for hit in dense}
-    lexical = lexical_rank(index.lexical, question, limit=HYBRID_CANDIDATES, sources=sources)
+    with trace_stage("bm25_search"):
+        lexical = lexical_rank(index.lexical, question, limit=HYBRID_CANDIDATES, sources=sources)
     ranked = reciprocal_rank_fusion(by_id, lexical)[:3]
     missing = [identifier for identifier in ranked if identifier not in by_id]
     if missing:
@@ -137,17 +140,21 @@ class Indexes:
         if self.client is None:
             self.client = await run_in_threadpool(chromadb.EphemeralClient)
         if chunks is None:
-            chunks = await run_in_threadpool(plan.load_chunks, documents)
+            with trace_stage("parse_and_chunk"):
+                chunks = await run_in_threadpool(plan.load_chunks, documents)
         name = f"version-{uuid4().hex}"
         collection = await run_in_threadpool(create_collection, self.client, name)
         lexical = None
         try:
             if chunks:
-                model = await run_in_threadpool(plan.embedder)
-                await self.write_embeddings(collection, model, chunks)
+                with trace_stage("load_embedding_model"):
+                    model = await run_in_threadpool(plan.embedder)
+                with trace_stage("embed_and_store_vectors"):
+                    await self.write_embeddings(collection, model, chunks)
             if chunks:
                 rows = [(f"{c['source']}#{c['chunk_index']}", c["text"]) for c in chunks]
-                lexical = await run_in_threadpool(build_lexical, rows)
+                with trace_stage("build_bm25_index"):
+                    lexical = await run_in_threadpool(build_lexical, rows)
         except BaseException:
             await run_in_threadpool(self.client.delete_collection, name)
             raise
@@ -187,9 +194,10 @@ class Indexes:
             return self.collections[key]
         self.building.add(key)
         # A disconnected client can stop waiting while the snapshot build finishes safely.
-        build = asyncio.create_task(self._index(key, documents, chunks, plan))
         try:
-            return await asyncio.shield(build)
+            with trace_stage("build_snapshot_index"):
+                build = asyncio.create_task(self._index(key, documents, chunks, plan))
+                return await asyncio.shield(build)
         except asyncio.CancelledError:
             await asyncio.gather(build, return_exceptions=True)
             raise
@@ -221,7 +229,8 @@ class Indexes:
                         options = {"sources": sources} if sources is not None else {}
                         return self.fused_search(question, index, plan.embedder(), **options)
 
-                    hits = await run_in_threadpool(search_ready_index)
+                    with trace_stage("hybrid_search"):
+                        hits = await run_in_threadpool(search_ready_index)
             except Exception as error:
                 self.collections.pop(key, None)
                 await self._discard(index)
@@ -273,13 +282,17 @@ def answer_with_usage(question, evidence, history, generate, comparison=None, *,
         return GroundedAnswer("Answer generation is disabled. Review the retrieved passages below.", [])
 
     budget = generate.budget if isinstance(generate, AnswerModel) else None
-    packed = context_builder(question, evidence, history, comparison, budget.input_budget if budget else MAX_PROMPT_TOKENS)
+    with trace_stage("pack_prompt"):
+        packed = context_builder(
+            question, evidence, history, comparison, budget.input_budget if budget else MAX_PROMPT_TOKENS,
+        )
     if not packed.labels:
         message = "The question and evidence exceed this model's input budget. Try a shorter question or fewer versions."
         return GroundedAnswer(message, [], "input_limit")
 
     try:
-        response = generate(packed.text)
+        with trace_stage("generate_answer"):
+            response = generate(packed.text)
         text = response.text if isinstance(response, Generation) else response
         answer, used = citation_checker(text, packed.labels)
     except Exception:

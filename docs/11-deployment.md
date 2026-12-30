@@ -31,3 +31,9 @@ docker run --rm --env PORT=8000 --env WORKSPACE_ORIGIN=http://localhost:8000 \
 ```
 
 Pass server secrets at runtime using the host's environment or an ignored environment file. The container starts one API worker, even if the host sets a higher concurrency default. Browser sessions, guest uploads, conversation state and Chroma indexes live in that process. Restarts clear them and leave saved ZIPs and metadata in Supabase. Keep staging in passage-search mode unless you have configured a model account and want to verify generation.
+
+## Enable LangSmith timing on Render
+
+Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT=doctrail-staging` in the service's Environment settings and deploy. Use `LANGSMITH_ENDPOINT` if your LangSmith workspace uses a regional endpoint. The app sends stage names, timings and exception types. Query text, project IDs, uploaded contents, chat history, model prompts and answers stay out of the traces.
+
+Ask a document question after a restart and repeat it after the index is ready. Open `workspace.query` in the LangSmith project. Compare `load_snapshots` and `build_snapshot_index` against `hybrid_search`, `calculate_sqlite` and `generate_answer`. A query executed after version confirmation appears under `workspace.confirm_query`. A deployment in search-only mode has no provider call to time. [LangSmith setup](https://docs.langchain.com/langsmith/trace-without-env-vars)

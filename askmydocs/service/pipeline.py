@@ -12,6 +12,7 @@ from askmydocs.service.comparison import changed_evidence, compare_snapshots, mo
 from askmydocs.service.rag import GroundedAnswer, IndexPlan, IndexProfile, answer_with_usage, generator
 from askmydocs.service.query_router import TABLE_QUERY_HELP, QueryRoute, route_query
 from askmydocs.service.table_queries import calculate_table_answer
+from askmydocs.service.telemetry import trace_stage
 from askmydocs.settings import setting
 from askmydocs.token_budget import pack_prompt
 
@@ -65,13 +66,15 @@ class RagStages:
         if route.document_query is None:
             return []
         options = {"documents_only": True} if route.needs_table else {}
-        return await self.retrieve(version, documents, route.document_query, plan=pipeline.index, **options)
+        with trace_stage("retrieve_documents"):
+            return await self.retrieve(version, documents, route.document_query, plan=pipeline.index, **options)
 
     async def retrieve_table(self, route, snapshots) -> TableEvidence:
         if route.table_query is None:
             return TableEvidence(problem=TABLE_QUERY_HELP if route.needs_table_input else None)
         try:
-            answer, rows = await run_in_threadpool(self.calculate, route.table_query, snapshots)
+            with trace_stage("calculate_sqlite"):
+                answer, rows = await run_in_threadpool(self.calculate, route.table_query, snapshots)
         except ValueError as error:
             if route.document_query is None:
                 raise
@@ -85,7 +88,8 @@ class RagStages:
 
         comparisons = []
         if compare:
-            comparisons = await run_in_threadpool(self.compare, snapshots, [item["path"] for item in document_hits])
+            with trace_stage("compare_versions"):
+                comparisons = await run_in_threadpool(self.compare, snapshots, [item["path"] for item in document_hits])
         document_sources = [*changed_evidence(comparisons), *document_hits]
         sources = document_sources
         evidence = document_hits
@@ -111,7 +115,8 @@ class RagStages:
             return self.generate_answer(prompt_question, sources, history, generate, model_diff(comparisons),
                                         context_builder=self.context_builder)
 
-        answer = await run_in_threadpool(answer_question)
+        with trace_stage("answer"):
+            answer = await run_in_threadpool(answer_question)
         if table_answer is not None:
             cited = {source.get("evidence_kind") for source in answer.citations}
             if not {"table_result", "document"} <= cited:

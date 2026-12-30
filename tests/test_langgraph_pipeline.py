@@ -1,7 +1,8 @@
 import asyncio
+from os import environ
 from threading import Event
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -87,3 +88,36 @@ class GraphApiTests(unittest.TestCase):
             generate.assert_called_once()
             self.assertEqual([item["path"] for item in turn["citations"]], ["orders.xlsx", "returns.md"])
             self.assertTrue(all(item["version_id"] == f"{project}:v1" for item in turn["citations"]))
+
+    @patch.dict(environ, {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "test-key",
+                         "LANGSMITH_PROJECT": "test-timings"})
+    @patch("askmydocs.service.telemetry._client")
+    def test_mixed_query_exports_timing_only_and_marks_cold_indexing(self, client_factory):
+        sink = client_factory.return_value
+        app = create_app(catalog=Catalog(), origin=ORIGIN, oidc=False, serve_ui=False,
+                         indexes=Indexes(model=FixtureModel, tokenizer=fixture_tokenizer),
+                         generate=lambda: fixture_answer)
+        with TestClient(app, headers={"Origin": ORIGIN}) as client:
+            client.post("/api/session/guest").raise_for_status()
+            project = client.post("/api/projects?name=Graph", content=fixture_snapshot()).raise_for_status().json()["id"]
+            question = "@v1 " + CASES[-1][1]
+            for cold in (True, False):
+                sink.reset_mock()
+                turn = client.post(f"/api/projects/{project}/conversation/query", json={
+                    "question": question,
+                }).raise_for_status().json()["turn"]
+                self.assertEqual([item["path"] for item in turn["citations"]], ["orders.xlsx", "returns.md"])
+                created = {call.kwargs["name"]: call.kwargs for call in sink.create_run.call_args_list}
+                self.assertTrue({"workspace.query", "langgraph", "load_snapshots", "route_rules", "calculate_sqlite",
+                                 "retrieve_documents", "hybrid_search", "pack_prompt", "generate_answer", "save_chat"}
+                                <= created.keys())
+                self.assertEqual("embed_and_store_vectors" in created, cold)
+                graph_id = created["langgraph"]["id"]
+                self.assertEqual(created["retrieve_documents"]["parent_run_id"], graph_id)
+                self.assertEqual(created["calculate_sqlite"]["parent_run_id"], graph_id)
+                for call in [*sink.create_run.call_args_list, *sink.update_run.call_args_list]:
+                    self.assertFalse(call.kwargs.get("inputs"))
+                    self.assertFalse(call.kwargs.get("outputs"))
+                    for private_value in (question, project, "orders.xlsx", "returns.md"):
+                        self.assertNotIn(private_value, str(call.kwargs))
+                self.assertEqual(sink.update_run.call_count, len(created))

@@ -12,6 +12,7 @@ from langsmith import tracing_context
 from askmydocs.service.pipeline import PipelineResult, RagStages, ServerPipeline, TableEvidence
 from askmydocs.service.query_router import QueryRoute
 from askmydocs.service.snapshots import Documents, Version
+from askmydocs.service.telemetry import trace_stage
 
 
 @dataclass(frozen=True)
@@ -73,9 +74,11 @@ class LangGraphOrchestrator(RagStages):
         self.graph = workflow.compile()
 
     async def _prepare(self, state: QueryState, runtime: Runtime[QueryDependencies]):
-        route = self.classify(state["question"], state["search_text"])
+        with trace_stage("route_rules"):
+            route = self.classify(state["question"], state["search_text"])
         load = runtime.context.load_snapshot
-        snapshots = [(version, await run_in_threadpool(load, version)) for version in state["versions"]]
+        with trace_stage("load_snapshots"):
+            snapshots = [(version, await run_in_threadpool(load, version)) for version in state["versions"]]
         return {"route": route, "snapshots": snapshots}
 
     async def _document_hits(self, state: QueryState, pipeline: ServerPipeline):
@@ -111,8 +114,8 @@ class LangGraphOrchestrator(RagStages):
         return {"result": result}
 
     async def run(self, pipeline, *, versions, load_snapshot, question, search_text, history, compare):
-        # Keep authorized data in process. Return only the assembled API result from the graph.
-        with tracing_context(enabled=False):
+        # Explicit timing spans never serialize the raw LangGraph state.
+        with tracing_context(enabled=False), trace_stage("langgraph"):
             state = await self.graph.ainvoke(
                 {"versions": list(versions), "question": question, "search_text": search_text,
                  "history": history, "compare": compare},
