@@ -34,6 +34,18 @@ Pass server secrets at runtime using the host's environment or an ignored enviro
 
 ## Enable LangSmith timing on Render
 
-Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT=doctrail-staging` in the service's Environment settings and deploy. Use `LANGSMITH_ENDPOINT` if your LangSmith workspace uses a regional endpoint. The app sends stage names, timings and exception types. Query text, project IDs, uploaded contents, chat history, model prompts and answers stay out of the traces.
+Register `doctrail` once in the AWS LangSmith workspace using **Connect an existing agent**, then configure the environment and a trace-writing key in Render. The same settings work in local `.env` when starting FastAPI with `--env-file .env`. The app sends stage names, timings and exception types. Query text, project IDs, uploaded contents, chat history, model prompts and answers stay out of the traces. [Register an external agent](https://docs.langchain.com/langsmith/create-an-agent)
 
-Ask a document question after a restart and repeat it after the index is ready. Open `workspace.query` in the LangSmith project. Compare `load_snapshots` and `build_snapshot_index` against `hybrid_search`, `calculate_sqlite` and `generate_answer`. A query executed after version confirmation appears under `workspace.confirm_query`. A deployment in search-only mode has no provider call to time. [LangSmith setup](https://docs.langchain.com/langsmith/trace-without-env-vars)
+```dotenv
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=<trace-writing-key>
+LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com
+LANGSMITH_AGENT_ID=doctrail
+LANGSMITH_AGENT_ENVIRONMENT=local
+```
+
+Use `staging` for a separate staging deployment. Set `LANGSMITH_WORKSPACE_ID` to the workspace UUID when the key can address multiple workspaces. A deployment that still uses `LANGSMITH_PROJECT` can keep project-based routing by leaving the agent ID unset. [LangSmith setup](https://docs.langchain.com/langsmith/trace-without-env-vars)
+
+Set both agent variables together and remove `LANGSMITH_PROJECT` when switching to agent addressing. DocTrail skips telemetry if one of the agent variables is missing. If LangSmith still returns `403` after you deploy these settings, check that the trace-writing key and workspace UUID belong to the AWS workspace that owns the agent. [LangSmith agent routing](https://docs.langchain.com/langsmith/log-traces-to-agent)
+
+Ask a document question after a restart and repeat it after the index is ready. Open the `workspace.query` trace under the agent and environment you configured. Compare `load_snapshots` and `build_snapshot_index` against `hybrid_search`, `calculate_sqlite` and `generate_answer`. A query executed after version confirmation appears under `workspace.confirm_query`. A deployment in search-only mode has no provider call to time.

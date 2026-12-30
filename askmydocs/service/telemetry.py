@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from functools import lru_cache, wraps
 import logging
 
-from langsmith import Client
+from langsmith import Client, agent_address
 from langsmith.run_trees import RunTree
 
 from askmydocs.settings import setting
@@ -19,6 +19,14 @@ _ACTIVE_SPAN = ContextVar("doctrail_trace_span", default=None)
 def _client(key, endpoint):
     return Client(api_key=key, api_url=endpoint, hide_inputs=True, hide_outputs=True,
                   omit_traced_runtime_info=True)
+
+
+@lru_cache(maxsize=4)
+def _agent_settings_complete(has_agent, has_environment):
+    if has_agent == has_environment:
+        return True
+    LOGGER.warning("LangSmith tracing needs LANGSMITH_AGENT_ID and LANGSMITH_AGENT_ENVIRONMENT together")
+    return False
 
 
 @contextmanager
@@ -57,9 +65,20 @@ def trace_query(name):
             if setting("LANGSMITH_TRACING").strip().lower() != "true" or not key:
                 return await handler(*args, **kwargs)
 
-            project = setting("LANGSMITH_PROJECT").strip() or "doctrail"
             endpoint = setting("LANGSMITH_ENDPOINT").strip() or "https://api.smith.langchain.com"
-            with _record(lambda: RunTree(name=name, project_name=project, ls_client=_client(key, endpoint))):
+            agent_id = setting("LANGSMITH_AGENT_ID").strip()
+            environment = setting("LANGSMITH_AGENT_ENVIRONMENT").strip()
+            if not _agent_settings_complete(bool(agent_id), bool(environment)):
+                return await handler(*args, **kwargs)
+
+            def root_run():
+                client = _client(key, endpoint)
+                if agent_id:
+                    return RunTree(name=name, address=agent_address(agent_id, environment), ls_client=client)
+                project = setting("LANGSMITH_PROJECT").strip() or "doctrail"
+                return RunTree(name=name, project_name=project, ls_client=client)
+
+            with _record(root_run):
                 return await handler(*args, **kwargs)
 
         return traced
