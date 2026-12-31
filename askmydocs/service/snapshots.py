@@ -3,12 +3,16 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+from pathlib import PurePosixPath
 from uuid import uuid4
 
 from requests import HTTPError
 
 from askmydocs.auth import Actor, require_member
+from askmydocs.ingestion import BINARY_EXTENSIONS
+from askmydocs.pdf import pdf_pages
 from askmydocs.projects import MAX_SNAPSHOT_BYTES, Project, ProjectStore
+from askmydocs.tables import is_table, read_tables
 from askmydocs.uploads import upload_budget, zipped_documents
 from askmydocs.workspace import Workspace
 
@@ -49,10 +53,17 @@ def project_summary(project: Project) -> dict:
             "revision": project.revision}
 
 
-def archive_documents(documents: dict[str, str], *, member=True) -> bytes:
+Documents = dict[str, str | bytes]
+
+
+def document_bytes(content: str | bytes) -> bytes:
+    return content if isinstance(content, bytes) else content.encode("utf-8")
+
+
+def archive_documents(documents: Documents, *, member=True) -> bytes:
     workspace = Workspace(
-        ((path, text.encode("utf-8")) for path, text in documents.items()),
-        max_bytes=upload_budget(member=member),
+        ((path, document_bytes(text)) for path, text in documents.items()),
+        max_bytes=upload_budget(member=member), allow_empty=True,
     )
     try:
         return workspace.archive()
@@ -60,14 +71,18 @@ def archive_documents(documents: dict[str, str], *, member=True) -> bytes:
         workspace.close()
 
 
-def read_archive(data: bytes, *, member=True) -> dict[str, str]:
+def read_archive(data: bytes, *, member=True) -> Documents:
     budget = upload_budget(member=member)
     workspace = Workspace(
         zipped_documents(data, max_archive_bytes=MAX_SNAPSHOT_BYTES, max_bytes=budget),
-        max_bytes=budget,
+        max_bytes=budget, allow_empty=True,
     )
     try:
-        return {path: workspace.file(path).read_bytes().decode("utf-8") for path in workspace.files()}
+        documents = {}
+        for path in workspace.files():
+            data = workspace.file(path).read_bytes()
+            documents[path] = data if PurePosixPath(path).suffix.lower() in BINARY_EXTENSIONS else data.decode("utf-8")
+        return documents
     finally:
         workspace.close()
 
@@ -78,6 +93,11 @@ def checked_import(data: bytes, *, member: bool) -> bytes:
         zipped_documents(data, max_archive_bytes=budget, max_bytes=budget), max_bytes=budget,
     )
     try:
+        for path in workspace.files():
+            if PurePosixPath(path).suffix.lower() == ".pdf":
+                pdf_pages(workspace.file(path).read_bytes(), path)
+            elif is_table(path):
+                read_tables(workspace.file(path).read_bytes(), path)
         return workspace.archive()
     finally:
         workspace.close()
@@ -93,6 +113,10 @@ class TemporaryProject:
 class Catalog:
     def __init__(self, store: ProjectStore | None = None):
         self.store = store
+
+    @property
+    def version_notes(self) -> bool:
+        return self.store is not None and self.store.version_notes
 
     def projects(self, actor: Actor, temporary: TemporaryProject | None) -> list[Project]:
         if actor.member:
@@ -141,7 +165,7 @@ class Catalog:
         project = Project(uuid4().hex, name, "", 1, "")
         return project, TemporaryProject(project, data, datetime.now(timezone.utc).isoformat())
 
-    def save(self, actor: Actor, project: Project, documents: dict[str, str], note: str):
+    def save(self, actor: Actor, project: Project, documents: Documents, note: str):
         require_member(actor)
         if self.store is None:
             raise ValueError("Saved project storage is not configured.")

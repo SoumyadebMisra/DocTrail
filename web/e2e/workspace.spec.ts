@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { strToU8, zipSync } from "fflate";
 
 const composer = (page: Page) => page.getByRole("combobox", { name: "Ask about your documents" });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Choose query versions" });
@@ -9,7 +10,38 @@ async function ask(page: Page, question: string) {
   await page.getByRole("button", { name: "Send question" }).click();
 }
 
-test("version picker, citation, AI draft and v3 save work in the browser", async ({ page }) => {
+test("spreadsheet questions and clarifications use ordinary chat wording", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Continue as guest" }).click();
+  const navigation = page.getByRole("complementary", { name: "Project navigation" });
+  await navigation.getByRole("button", { name: "Import project" }).click();
+  await page.getByLabel("Project name").fill("Spreadsheet questions");
+  await page.getByLabel("ZIP file").setInputFiles({
+    name: "tables.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from(zipSync({
+      "stock.csv": strToU8("SKU,Status\n001,Approved\n002,Pending\n"),
+      "returns.csv": strToU8("Order ID,Status\n010,Approved\n"),
+    })),
+  });
+  await navigation.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(composer(page)).toBeEnabled();
+  await ask(page, "@v1 Count the records in the spreadsheet.");
+  await expect(log(page)).toContainText("Which spreadsheet and sheet should I use?");
+  await log(page).getByRole("button", { name: "Edit question" }).click();
+  await expect(composer(page)).toHaveValue("@v1 Count the records in the spreadsheet.");
+  await navigation.getByRole("button", { name: "stock.csv", exact: true }).click();
+  const preview = page.getByRole("complementary", { name: "File preview" });
+  await preview.getByRole("button", { name: "Ask about this table" }).click();
+  await expect(preview).not.toBeVisible();
+  await expect(composer(page)).toHaveValue('@v1 Count rows in "stock.csv".');
+  await page.getByRole("button", { name: "Send question" }).click();
+  await expect(log(page)).toContainText("2 matching rows");
+  await log(page).getByRole("button", { name: "Open citation 1 in v1" }).click();
+  await expect(preview).toContainText("stock.csv");
+});
+
+test("version picker, citation, and versioned file changes work in the browser", async ({ page }) => {
   await page.goto("/_fixture/member");
   await expect(page.getByRole("heading", { name: "Project chat" })).toBeVisible();
   await ask(page, "What is the international return policy?");
@@ -50,33 +82,111 @@ test("version picker, citation, AI draft and v3 save work in the browser", async
   const preview = page.getByRole("complementary", { name: "File preview" });
   await expect(preview).toContainText("30 days");
   await expect(preview.locator(".highlight").filter({ hasText: "clearance" })).toBeVisible();
-  await preview.getByRole("button", { name: "Edit this file" }).click();
-  const base = page.getByRole("dialog", { name: "Choose the draft base" });
-  await base.getByRole("button", { name: "Edit from v1" }).click();
-  await expect(page.getByText("Base v1", { exact: true })).toBeVisible();
-  await expect(page.getByText(/Cited passage · v1/)).toBeVisible();
-  await page.getByRole("button", { name: "Back to chat" }).click();
-
-  await ask(page, "@v1 Edit this document to clarify the return window");
-  await base.getByRole("button", { name: "Open latest file" }).click();
-  await expect(page.getByText("Base v2", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Editing instruction")).toHaveValue(/clarify the return window/);
-  await page.getByRole("button", { name: "Propose change" }).click();
-  await page.getByRole("button", { name: "Apply proposal" }).click();
-  await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
-  await expect(page.getByText("Saved v2", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Review save" }).click();
-  await page.getByLabel(/Version note/).fill("Clarify international returns");
-  await page.getByRole("button", { name: "Save as v3" }).click();
+  await expect(preview.getByRole("button", { name: "Replace file" })).toHaveCount(0);
+  const returns = page.getByRole("button", { name: "returns.md", exact: true });
+  const replaceShortcut = page.getByRole("button", { name: "Replace policies/returns.md", exact: true });
+  await expect(replaceShortcut.locator("..")).toHaveCSS("opacity", "0");
+  await returns.hover();
+  await expect(replaceShortcut.locator("..")).toHaveCSS("opacity", "1");
+  await log(page).hover();
+  await returns.focus();
+  await expect(replaceShortcut.locator("..")).toHaveCSS("opacity", "1");
+  await returns.press("Tab");
+  await expect(replaceShortcut).toBeFocused();
+  await replaceShortcut.press("Enter");
+  const replace = page.getByRole("dialog", { name: "Replace file" });
+  await expect(replace.getByLabel("Version note")).toHaveCount(0);
+  await replace.getByLabel("Replacement file").setInputFiles({
+    name: "revised.md", mimeType: "text/markdown",
+    buffer: Buffer.from("# Returns\nInternational orders can be returned within 60 days.\n"),
+  });
+  await replace.getByRole("button", { name: "Save as v3" }).click();
   await expect(page.getByRole("heading", { name: "Saved v3" })).toBeVisible();
   await page.getByRole("button", { name: "Compare with base version" }).click();
   await expect(log(page)).toContainText("v2 → v3 · 1 changed file");
   await expect(page.locator(".scope")).toContainText("v2");
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Saved v3" })).toBeVisible();
   await page.getByRole("button", { name: "Query v3" }).click();
   await expect(page.locator(".scope")).toContainText("v3");
   await ask(page, "What is the current return window?");
+  await expect(log(page)).toContainText("60 days");
+
+  await page.getByRole("button", { name: "Add file to policies" }).click();
+  const add = page.getByRole("dialog", { name: "Add file" });
+  await add.getByLabel("File to add").setInputFiles({
+    name: "exceptions.txt", mimeType: "text/plain", buffer: Buffer.from("No exceptions."),
+  });
+  await add.getByRole("button", { name: "Save as v4" }).click();
+  await expect(page.getByRole("heading", { name: "Saved v4" })).toBeVisible();
+  const exceptions = page.getByRole("button", { name: "exceptions.txt", exact: true });
+  await exceptions.click();
+  await expect(preview).toContainText("No exceptions.");
+  const removeShortcut = page.getByRole("button", { name: "Remove policies/exceptions.txt", exact: true });
+  await exceptions.hover();
+  await removeShortcut.click();
+  const remove = page.getByRole("dialog", { name: "Remove file" });
+  await remove.getByRole("button", { name: "Cancel" }).click();
+  await expect(exceptions).toBeVisible();
+  await preview.getByRole("button", { name: "Remove file" }).click();
+  await remove.getByRole("button", { name: "Save as v5" }).click();
+  await expect(page.getByRole("heading", { name: "Saved v5" })).toBeVisible();
+  await expect(exceptions).toHaveCount(0);
+  await page.getByRole("button", { name: /^v4 / }).click();
+  await exceptions.click();
+  await expect(preview).toContainText("No exceptions.");
+  await expect(preview.getByRole("button", { name: "Remove file" })).toHaveCount(0);
+  await exceptions.hover();
+  await expect(removeShortcut).toHaveCount(0);
+
+  const chats = page.getByRole("region", { name: "Chats" });
+  const newChat = chats.getByRole("button", { name: "New chat", exact: true });
+  const original = chats.getByRole("button", { name: "What is the international return policy?", exact: true });
+  await expect(original).toBeVisible();
+  for (let count = 2; count <= 10; count++) {
+    await newChat.click();
+    await expect(chats.getByText(`${count}/10`, { exact: true })).toBeVisible();
+  }
+  await expect(log(page)).not.toContainText("60 days");
+  await newChat.click();
+  await expect(chats.getByRole("alert")).toContainText("already has 10 chats");
+  await expect(chats.getByRole("button", { name: "Chat 10", exact: true })).toHaveAttribute("aria-current", "true");
+  await original.click();
+  await expect(log(page)).toContainText("60 days");
+  await expect(page.locator(".scope")).toContainText("v3");
+  const originalActions = chats.getByRole("button", { name: "Actions for What is the international return policy?", exact: true });
+  await originalActions.click();
+  await page.keyboard.press("Escape");
+  await expect(originalActions).toBeFocused();
+  await originalActions.click();
+  await chats.getByRole("button", { name: "Rename chat", exact: true }).click();
+  const rename = page.getByRole("dialog", { name: "Rename chat" });
+  await rename.getByLabel("Chat name").fill("International returns");
+  await rename.getByRole("button", { name: "Save name" }).click();
+  const renamed = chats.getByRole("button", { name: "International returns", exact: true });
+  await expect(renamed).toHaveAttribute("aria-current", "true");
+  await expect(log(page)).toContainText("60 days");
+
+  const tenth = chats.getByRole("button", { name: "Chat 10", exact: true });
+  await tenth.click();
+  const tenthActions = chats.getByRole("button", { name: "Actions for Chat 10", exact: true });
+  await tenthActions.click();
+  await chats.getByRole("button", { name: "Delete chat", exact: true }).click();
+  const deleteChat = page.getByRole("dialog", { name: "Delete chat" });
+  await deleteChat.getByRole("button", { name: "Cancel" }).click();
+  await expect(tenth).toHaveAttribute("aria-current", "true");
+  await tenthActions.click();
+  await chats.getByRole("button", { name: "Delete chat", exact: true }).click();
+  await deleteChat.getByRole("button", { name: "Delete chat", exact: true }).click();
+  await expect(tenth).toHaveCount(0);
+  await expect(chats.getByText("9/10", { exact: true })).toBeVisible();
+  const rowGap = await chats.locator(".chat-list").evaluate(list => {
+    const [first, second] = Array.from(list.children);
+    return second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
+  });
+  expect(rowGap).toBeGreaterThan(0);
+  await newChat.click();
+  await expect(chats.getByText("10/10", { exact: true })).toBeVisible();
+  await page.reload();
+  await renamed.click();
   await expect(log(page)).toContainText("60 days");
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, GitBranch, MessageSquare, Plus, SlidersHorizontal } from "lucide-react";
-import { api, ApiError, post, projectPath, versionPath, type Change, type Citation, type Conversation, type EditHandoff, type Picker, type QueryResult, type Turn, type Version } from "./api";
+import { ArrowUp, GitBranch, MessageSquare, SlidersHorizontal } from "lucide-react";
+import { api, ApiError, post, conversationPath, versionPath, type Change, type Citation, type Conversation, type Picker, type QueryResult, type Turn, type Version } from "./api";
 
 type Selection = Pick<Picker, "versions" | "selected" | "minimum" | "reason"> & { pending_id?: string; question?: string };
 
@@ -35,8 +35,11 @@ function VersionPicker({ selection, close, confirm, busy, problem, retry }: {
 }
 
 export function CitationButton({ item, select }: { item: Citation; select: (item: Citation) => void }) {
+  const location = item.sheet
+    ? `${item.sheet}!${item.cell_range}`
+    : `${item.page ? `Page ${item.page} · ` : ""}L${item.start_line}${item.end_line !== item.start_line ? `–${item.end_line}` : ""}`;
   return <button className="citation" onClick={() => select(item)}>
-    {item.number && <strong>[{item.number}]</strong>} {item.version_label} · {item.path} · L{item.start_line}{item.end_line !== item.start_line && `–${item.end_line}`}
+    {item.number && <strong>[{item.number}]</strong>} {item.version_label} · {item.path} · {location}
   </button>;
 }
 
@@ -56,7 +59,9 @@ export function Changes({ files, cite }: { files: Change[]; cite?: (item: Citati
   </li>)}</ul>;
 }
 
-function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) => void; persist: (ids: string[]) => void }) {
+function Answer({ turn, cite, persist, edit }: {
+  turn: Turn; cite: (item: Citation) => void; persist: (ids: string[]) => void; edit: (question: string) => void;
+}) {
   const citations = new Map(turn.citations.map(item => [item.number, item]));
   return <article className="turn">
     <p className="question">{turn.question}</p>
@@ -67,6 +72,17 @@ function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) =>
         const citation = match && citations.get(Number(match[1]));
         return citation ? <button key={index} className="inline-citation" aria-label={`Open citation ${citation.number} in ${citation.version_label}`} onClick={() => cite(citation)}>{part}</button> : <span key={index}>{part}</span>;
       })}</p>
+      {turn.warning === "output_limit" && turn.citations.length > 0 && <p className="status">The model reached its output token limit. This answer may be incomplete.</p>}
+      {turn.tokens && <details className="evidence">
+        <summary>Token usage{turn.tokens.total_tokens !== null && ` · ${turn.tokens.total_tokens.toLocaleString()} total`}</summary>
+        <p>{turn.tokens.model} · {turn.tokens.input_tokens?.toLocaleString() ?? "Unreported"} input · {turn.tokens.output_tokens?.toLocaleString() ?? "unreported"} output
+          {turn.tokens.reasoning_tokens !== null && ` (${turn.tokens.reasoning_tokens.toLocaleString()} reasoning)`}</p>
+        <p>{turn.tokens.estimated_input.toLocaleString()} estimated input against a {turn.tokens.input_budget.toLocaleString()} prompt budget · {turn.tokens.output_budget.toLocaleString()} output cap</p>
+        {turn.tokens.context_window !== null && <p>Input and output share a {turn.tokens.context_window.toLocaleString()}-token window.</p>}
+        {turn.tokens.model_input_limit !== null && turn.tokens.model_output_limit !== null &&
+          <p>Model limits are {turn.tokens.model_input_limit.toLocaleString()} input and {turn.tokens.model_output_limit.toLocaleString()} output.</p>}
+        <p>Sent {turn.tokens.included_passages} of {turn.tokens.available_passages} evidence passages.</p>
+      </details>}
       {turn.comparison?.map(pair => <section key={pair.before + pair.after} className="comparison">
         <h2>{pair.before} → {pair.after} · {pair.files.length} changed {pair.files.length === 1 ? "file" : "files"}</h2>
         <Changes files={pair.files} cite={cite} />
@@ -74,17 +90,21 @@ function Answer({ turn, cite, persist }: { turn: Turn; cite: (item: Citation) =>
       {turn.evidence.length > 0 && <details className="evidence"><summary>Retrieved evidence</summary>
         {turn.evidence.map(item => <div key={item.id}><CitationButton item={item} select={cite} /><p>{item.text}</p></div>)}
       </details>}
+      {turn.warning === "table_clarification" && <button className="quiet small" onClick={() => edit(turn.question)}>Edit question</button>}
       <button className="quiet small" onClick={() => persist(turn.versions.map(v => v.id))}>Use these versions for follow-ups</button>
     </div>
   </article>;
 }
 
-export type QueryAction = { id: number; versions: Version[]; compare: boolean };
+export type QueryAction = { id: number; versions: Version[]; compare: boolean; question?: string };
 
-export function Query({ project, versions, cite, action, visible, edit }: {
-  project: string; versions: Version[]; cite: (item: Citation) => void; action?: QueryAction; visible: boolean; edit: (handoff: EditHandoff) => void;
+export function Query({ project, chatId, versions, cite, action, updateTitle }: {
+  project: string; chatId: string; versions: Version[]; cite: (item: Citation) => void; action?: QueryAction;
+  updateTitle: (title: string) => void;
 }) {
-  const root = projectPath(project) + "/conversation";
+  const root = conversationPath(project, chatId);
+  const route = (suffix: string) => conversationPath(project, chatId, suffix);
+  const attempted = useRef<{ question: string } | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>();
   const [selection, setSelection] = useState<Selection>();
   const [question, setQuestion] = useState("");
@@ -106,12 +126,12 @@ export function Query({ project, versions, cite, action, visible, edit }: {
   }, [root]);
 
   useEffect(() => {
-    if (visible && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [conversation?.turns.length, visible]);
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [conversation?.turns.length]);
 
   function accept(result: QueryResult) {
+    updateTitle(result.chat_title);
     if (result.kind === "selection") { setSelection(result); return; }
-    if (result.kind === "edit") { edit(result); setQuestion(""); setSelection(undefined); return; }
     setConversation(current => current && { ...current, default: result.default, turns: [...current.turns.filter(t => t.id !== result.turn.id), result.turn] });
     setQuestion(""); setSelection(undefined);
   }
@@ -125,19 +145,24 @@ export function Query({ project, versions, cite, action, visible, edit }: {
   async function send(text = question) {
     if (!text.trim() || busy || !conversation) return;
     setSuggesting(false);
-    await request(async () => accept(await api<QueryResult>(root + "/query", post({ question: text }))));
+    const payload = { question: text };
+    attempted.current = payload;
+    await request(async () => accept(await api<QueryResult>(route("/query"), post(payload))));
   }
 
   async function setScope(ids: string[]) {
-    const result = await api<{ default: string[] }>(root + "/scope", post({ version_ids: ids }));
+    const result = await api<{ default: string[] }>(route("/scope"), post({ version_ids: ids }));
     setConversation(current => current && { ...current, default: result.default });
     setSelection(undefined);
   }
 
   useEffect(() => {
-    if (!visible || !conversation || !action || action.id === handled.current) return;
+    if (!conversation || !action || action.id === handled.current) return;
     handled.current = action.id;
-    if (action.compare) {
+    if (action.question) {
+      setQuestion(action.question);
+      input.current?.focus();
+    } else if (action.compare) {
       const comparison = action.versions.map(v => "@" + v.label).join(" ") + " What changed between these versions?";
       setQuestion(comparison);
       void send(comparison);
@@ -147,15 +172,16 @@ export function Query({ project, versions, cite, action, visible, edit }: {
     }
     // A save confirmation is consumed once when this conversation is ready.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [action, conversation, visible]);
+  }, [action, conversation]);
 
   function retryIndex() {
     if (!(problem instanceof ApiError) || !problem.versionId) return;
     const failed = problem.versionId;
+    const previous = attempted.current;
     void request(async () => {
       await api(versionPath(project, failed) + "/index", post());
-      if (selection?.pending_id) accept(await api<QueryResult>(root + "/pending/" + selection.pending_id, post({ version_ids: selection.selected })));
-      else if (question.trim()) accept(await api<QueryResult>(root + "/query", post({ question })));
+      if (selection?.pending_id) accept(await api<QueryResult>(route("/pending/" + selection.pending_id), post({ version_ids: selection.selected })));
+      else if (previous) accept(await api<QueryResult>(route("/query"), post(previous)));
     });
   }
 
@@ -181,13 +207,13 @@ export function Query({ project, versions, cite, action, visible, edit }: {
     else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
   }
 
-  return <div className="query" hidden={!visible}>
-    <div className="chat-head"><h1>Project chat</h1><button className="quiet" disabled={busy || !conversation} onClick={() => request(async () => {
-      setConversation(await api<Conversation>(root + "/reset", post())); setQuestion(""); setSelection(undefined);
-    })}><Plus size={16} /> New chat</button></div>
+  return <div className="query">
+    <div className="chat-head"><h1>Project chat</h1></div>
     <div className="transcript" ref={transcript} role="log" aria-label="Conversation">
       {!conversation?.turns.length && <div className="empty"><span className="empty-icon"><MessageSquare size={24} /></span><h2>What do you want to verify?</h2><p>Ask a question or type @ to select a saved version.</p></div>}
-      {conversation?.turns.map(turn => <Answer key={turn.id} turn={turn} cite={cite} persist={ids => { void request(() => setScope(ids)); }} />)}
+      {conversation?.turns.map(turn => <Answer key={turn.id} turn={turn} cite={cite}
+        persist={ids => { void request(() => setScope(ids)); }}
+        edit={text => { setQuestion(text); input.current?.focus(); }} />)}
       {busy && <p className="status" role="status">Finding evidence…</p>}
     </div>
     <div className="composer">
@@ -197,7 +223,7 @@ export function Query({ project, versions, cite, action, visible, edit }: {
         <button className="quiet small" onClick={changePicker}><SlidersHorizontal size={14} /> {conversation?.default.length ? "Change versions" : "Choose versions"}</button>
       </div>
       <form className="ask-form" onSubmit={event => { event.preventDefault(); void send(); }}>
-        <textarea ref={input} aria-label="Ask about your documents" placeholder="Ask a question… Type @ for versions" value={question}
+        <textarea ref={input} aria-label="Ask about your documents" placeholder="Ask about files or spreadsheets… Type @ for versions" value={question}
           maxLength={4000} onChange={event => { setQuestion(event.target.value); setCaret(event.target.selectionStart); setOption(0); setSuggesting(true); }}
           onClick={event => { setCaret(event.currentTarget.selectionStart); setSuggesting(true); }} onKeyDown={key}
           aria-autocomplete="list" role="combobox" aria-expanded={matches.length > 0}
@@ -209,11 +235,11 @@ export function Query({ project, versions, cite, action, visible, edit }: {
         </ul>}
       </form>
     </div>
-    {visible && selection && <VersionPicker selection={selection} busy={busy} problem={problem}
+    {selection && <VersionPicker selection={selection} busy={busy} problem={problem}
       retry={problem instanceof ApiError && problem.versionId ? retryIndex : undefined}
       close={() => { setSelection(undefined); setProblem(undefined); }} confirm={ids => request(async () => {
       if (selection.pending_id) {
-        const pendingPath = root + "/pending/" + selection.pending_id;
+        const pendingPath = route("/pending/" + selection.pending_id);
         setSelection({ ...selection, selected: ids });
         accept(await api<QueryResult>(pendingPath, post({ version_ids: ids })));
       } else await setScope(ids);

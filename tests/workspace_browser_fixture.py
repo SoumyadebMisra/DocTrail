@@ -1,6 +1,6 @@
 """Disposable browser-test server. Never use this entry point for a deployment."""
 
-import json
+import re
 from pathlib import Path
 from time import time
 
@@ -13,30 +13,28 @@ from askmydocs.service.api import create_app
 from askmydocs.service.identity import Session
 from askmydocs.service.rag import Indexes
 from askmydocs.service.snapshots import Catalog
-from test_versioned_workspace import CopiedStore, FixtureModel
+from test_versioned_workspace import CopiedStore, FixtureModel, fixture_tokenizer
 
 ORIGIN = "http://127.0.0.1:8060"
 
 
 def answer(prompt):
-    data = json.loads(prompt.split("\n", 1)[1])
-    if data["diff"]:
-        return "The deadline changed and the exception was removed. [1] [2]"
-    for item in data["evidence"]:
+    evidence = prompt.split("\n\nRETRIEVED EVIDENCE:\n\n", 1)[1]
+    evidence, _ = evidence.rsplit("\n\nUSER QUESTION:\n\n", 1)
+    evidence = evidence.split("\n\nEARLIER TURNS:\n\n", 1)[0]
+    if "\n\nVERSION DIFFS:\n\n" in evidence:
+        return "The deadline changed and the exception was removed. [Source 1] [Source 2]"
+    blocks = re.split(r"(?m)^\[Source (\d+)\]\n", evidence)
+    for number, passage in zip(blocks[1::2], blocks[2::2], strict=True):
         for days in (30, 45, 60):
-            if f"{days} days" in item["passage"]:
-                return f'International returns are due within {days} days. [{item["citation"]}]'
+            if f"{days} days" in passage:
+                return f"International returns are due within {days} days. [Source {number}]"
     return "I couldn't find that in the documents."
-
-
-def propose(prompt):
-    data = json.loads(prompt.split("Editor input:\n", 1)[1])
-    return json.dumps({"replacement": data["contents"].replace("45 days", "60 days")})
 
 
 app = create_app(
     catalog=Catalog(CopiedStore()), origin=ORIGIN, oidc=False, serve_ui=False,
-    indexes=Indexes(model=FixtureModel), generate=lambda: answer, generate_edit=lambda: propose,
+    indexes=Indexes(model=FixtureModel, tokenizer=fixture_tokenizer), generate=lambda: answer,
 )
 
 

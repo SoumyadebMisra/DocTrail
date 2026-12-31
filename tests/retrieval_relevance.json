@@ -1,0 +1,247 @@
+{
+  "How long do I have to start a return for an overseas order I bought directly from Alderline?": {
+    "policies/returns.md": [
+      "International orders can be returned within 30 calendar days of delivery"
+    ],
+    "operations/returns-desk.md": [
+      "An overseas customer has 30 calendar days from the item's delivery date to open a standard return"
+    ],
+    "operations/carrier-playbook.md": [
+      "Count the 30-calendar-day international return window from delivery of the item"
+    ],
+    "support/decision-cases.md": [
+      "The overseas return deadline is 30 calendar days from the bag's own delivery"
+    ],
+    "finance/billing-controls.md": [
+      "The shopper has 30 calendar days after delivery to open an overseas return"
+    ],
+    "support/response-library.md": [
+      "For an overseas order, open the return within 30 calendar days of receiving the item"
+    ]
+  },
+  "How much paid parental leave does Alderline offer its warehouse employees?": {},
+  "I order an in-stock bag to Utah at 10 a.m. Pacific on a normal Wednesday. When should it ship, and how long does standard delivery take after that?": {
+    "shipping.txt": [
+      "orders placed by noon Pacific Time Monday through Friday normally ship the same business day",
+      "three to five business days after handoff"
+    ],
+    "operations/carrier-playbook.md": [
+      "before noon Pacific on a normal Wednesday can leave Reno that same business day",
+      "Standard ground service to Utah usually takes three to five business days from carrier handoff"
+    ],
+    "support/decision-cases.md": [
+      "A Wednesday 10 a.m. Pacific order meets the same-business-day dispatch cutoff",
+      "Standard ground delivery takes three to five business days from handoff to the carrier"
+    ],
+    "business/team-order-guide.md": [
+      "a Utah team order entered before noon Pacific on Wednesday normally dispatches that day",
+      "three to five business days for standard ground delivery to Utah after the carrier takes the parcel"
+    ],
+    "support/response-library.md": [
+      "A stocked item ordered by noon Pacific on a regular weekday usually ships that day",
+      "For a Wednesday morning order to Utah, allow three to five business days after the package is handed to the carrier"
+    ]
+  },
+  "My tracking says delivered but the parcel isn't here. How long should I wait, and what information should I send Customer Care?": {
+    "support/delivery-issues.md": [
+      "wait 24 hours after the delivered scan",
+      "order number, carrier tracking number, and confirmation of the full delivery address"
+    ],
+    "operations/carrier-playbook.md": [
+      "24-hour hold measured from the delivered scan before requesting a carrier trace",
+      "collect the order number, tracking number, and confirmed full delivery address"
+    ],
+    "support/decision-cases.md": [
+      "wait 24 hours from the delivered scan",
+      "Customer Care needs the order number, tracking number, and a confirmed full delivery address"
+    ],
+    "business/team-order-guide.md": [
+      "wait 24 hours after the delivered scan",
+      "provide Customer Care with the order number, tracking number, and verified delivery address"
+    ],
+    "support/response-library.md": [
+      "Give the carrier 24 hours after the delivered scan",
+      "send your order number, the carrier tracking number, and your confirmed full delivery address"
+    ]
+  },
+  "The buckle on my backpack cracked during normal use eight months after I bought it. Could the warranty cover that, and what evidence should I send?": {
+    "policies/warranty.md": [
+      "two-year limited warranty",
+      "manufacturing defects such as faulty buckles",
+      "order number or an itemized proof of purchase",
+      "a close-up of the affected part"
+    ],
+    "operations/returns-desk.md": [
+      "A buckle that fails eight months after purchase can enter the two-year manufacturing warranty review",
+      "a photo of the whole bag, and close-up photos of both sides of the buckle"
+    ],
+    "support/decision-cases.md": [
+      "A manufacturing defect at eight months can qualify under the two-year warranty",
+      "a full-product photo, and close-up photos of both buckle halves"
+    ],
+    "business/team-order-guide.md": [
+      "A manufacturing fault at eight months falls within the two-year review window",
+      "a photo of the entire bag, and close-ups of both sides of a failed buckle"
+    ],
+    "support/response-library.md": [
+      "a bag bought eight months ago can still qualify within the two-year warranty period",
+      "a photo of the whole bag, and a close-up of each side of the buckle"
+    ]
+  },
+  "What is the capital of New Zealand?": {},
+  "My monogrammed bag arrived with a broken zipper. Can I still get help, and how soon do I need to report it?": {
+    "support/damaged-items.txt": [
+      "seven calendar days from delivery to report",
+      "A bag with a broken zipper on arrival qualifies for a damage review even if it was monogrammed"
+    ],
+    "policies/returns.md": [
+      "even if the item was personalized or marked final sale"
+    ],
+    "operations/returns-desk.md": [
+      "Apply the arrival-damage procedure to a broken zipper on a monogrammed bag"
+    ],
+    "operations/carrier-playbook.md": [
+      "A monogrammed bag with a zipper broken at delivery is eligible for damage review if reported within seven calendar days"
+    ],
+    "support/decision-cases.md": [
+      "A monogram does not disqualify a bag that arrived damaged",
+      "seven calendar days from delivery to report the broken zipper under the damage procedure"
+    ],
+    "business/team-order-guide.md": [
+      "A customized bag with a broken zipper on arrival can be reviewed within seven calendar days of delivery"
+    ],
+    "support/response-library.md": [
+      "We can review a broken zipper on arrival even when your bag is personalized",
+      "Please report the damage within seven calendar days of delivery"
+    ]
+  },
+  "What was Alderline's gross profit margin last quarter?": {},
+  "My returned item passed inspection today. When should Alderline issue the refund, and how much longer can the bank take to show it?": {
+    "support/refunds.md": [
+      "issues the refund within five business days after inspection passes",
+      "may take another 3–10 business days to show the credit"
+    ],
+    "operations/returns-desk.md": [
+      "After inspection approval, Finance has five business days to issue the refund",
+      "the bank can take another three to ten business days to display the credit"
+    ],
+    "support/decision-cases.md": [
+      "Allow five business days from the passed inspection for Alderline to issue the refund",
+      "the bank can take another three to ten business days to show the credit"
+    ],
+    "finance/billing-controls.md": [
+      "A passed warehouse inspection starts the five-business-day refund issuance window",
+      "A bank may need another three to ten business days after the confirmation date"
+    ],
+    "business/team-order-guide.md": [
+      "Alderline issues the refund within five business days",
+      "the bank can take three to ten business days to post it"
+    ],
+    "support/response-library.md": [
+      "Once your return passes inspection, we issue the refund within five business days",
+      "Your bank or card issuer may take another three to ten business days after the confirmation"
+    ]
+  },
+  "Can my organization buy 12 bags on its first order and pay on net-30 terms if we submit a purchase order?": {
+    "business/bulk-orders.md": [
+      "bulk quote starting at 10 units",
+      "First-time business customers must prepay",
+      "purchase order does not replace payment",
+      "Net-30 terms are available only to returning organizations"
+    ],
+    "support/decision-cases.md": [
+      "Twelve bags meet the ten-unit quote minimum",
+      "A first-time organization must still prepay and cannot obtain net-30 just by submitting a purchase order"
+    ],
+    "finance/billing-controls.md": [
+      "A business quote can start with ten total units",
+      "First orders require cleared prepayment even when the customer supplies a purchase order"
+    ],
+    "business/team-order-guide.md": [
+      "A new buyer requesting twelve bags is above the minimum of ten units",
+      "First business orders must be prepaid",
+      "does not authorize net-30 or release the order to Fulfillment"
+    ],
+    "support/response-library.md": [
+      "Twelve units qualify for our bulk quote",
+      "cannot offer net-30 for a first order"
+    ]
+  },
+  "I want to cancel my order, but a shipping label has already been printed and there is no carrier scan yet. Can I cancel, and what should I do if I no longer want it?": {
+    "policies/order-changes.md": [
+      "order is closed for cancellations and address changes",
+      "accept delivery and start a standard return"
+    ],
+    "operations/returns-desk.md": [
+      "A shipping label already created blocks a cancellation, even with no carrier scan",
+      "The customer can accept the parcel and request a standard return for an eligible item"
+    ],
+    "operations/carrier-playbook.md": [
+      "Label creation locks order cancellation for the customer service desk, even before the first carrier scan",
+      "accept delivery and use the standard return route"
+    ],
+    "support/decision-cases.md": [
+      "Cancellation is already closed at label creation, even with no scan",
+      "accept delivery and start the standard return"
+    ],
+    "business/team-order-guide.md": [
+      "order cannot be canceled, even if the tracking page still shows no scan",
+      "accept delivery and open a standard return"
+    ],
+    "support/response-library.md": [
+      "we cannot cancel the order even if tracking has no carrier scan",
+      "please accept delivery and then open a standard return"
+    ]
+  },
+  "How do I renew an expired passport online?": {},
+  "For a delivery to Germany, will Alderline collect import charges at checkout, or will the carrier ask me to pay?": {
+    "shipping/international.md": [
+      "Germany and Australia | Checkout collects the purchase price and shipping",
+      "the carrier collects them from the recipient before or at delivery"
+    ],
+    "operations/carrier-playbook.md": [
+      "For a German shipment, the carrier collects applicable duties or handling fees before or at delivery"
+    ],
+    "support/decision-cases.md": [
+      "The German checkout charges for the purchase and shipping",
+      "The carrier collects applicable import charges from the recipient before or at delivery"
+    ],
+    "finance/billing-controls.md": [
+      "For Germany, the checkout payment covers the items and shipping, and the carrier collects any applicable import charges"
+    ],
+    "business/team-order-guide.md": [
+      "For a German standard-checkout delivery, the carrier collects applicable import charges from the recipient before or at delivery"
+    ],
+    "support/response-library.md": [
+      "For Germany, checkout covers the items and shipping",
+      "the carrier collects them from you before or at delivery"
+    ]
+  },
+  "What software vendor supplies Alderline's warehouse management system?": {},
+  "I received a bag as a gift and have the gift receipt but not the purchaser's card. Can I return it, and how will I get the value back?": {
+    "policies/gift-returns.md": [
+      "gift receipt code to locate the order",
+      "issue Alderline store credit to the recipient's email address"
+    ],
+    "operations/returns-desk.md": [
+      "The recipient does not need the purchaser's card to make an eligible return",
+      "receive Alderline store credit after inspection"
+    ],
+    "support/decision-cases.md": [
+      "the recipient can use the gift receipt without the purchaser's card",
+      "an eligible return gives them store credit by email after inspection"
+    ],
+    "finance/billing-controls.md": [
+      "A verified gift receipt lets the recipient request a return without the purchaser's card",
+      "Send eligible gift-return value as store credit to the recipient's email"
+    ],
+    "business/team-order-guide.md": [
+      "they can use the gift receipt code without the purchaser's card",
+      "the recipient gets store credit by email after inspection"
+    ],
+    "support/response-library.md": [
+      "You can use the gift receipt to start a gift return without the purchaser's payment card",
+      "An eligible recipient return gives you Alderline store credit at your email address"
+    ]
+  }
+}

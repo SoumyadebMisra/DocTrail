@@ -1,16 +1,16 @@
 """Conversation routes. One project owns each conversation and pending question."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, Field
 
-from askmydocs.service.comparison import changed_evidence, compare_snapshots, model_diff
-from askmydocs.auth import require_member
 from askmydocs.limits import consume
-from askmydocs.service.conversations import Conversation, Pending, Scope, TAG, confirm, edit_intent, references, resolve
-from askmydocs.service.rag import IndexUnavailable, Indexes, answer_question, generator
+from askmydocs.service.chat_history import create_chat, delete_chat, list_chats, open_chat, save_chat
+from askmydocs.service.conversations import Pending, Scope, confirm, document_search_text, resolve
 from askmydocs.service.snapshots import Unavailable, version_summary
+from askmydocs.service.telemetry import trace_query, trace_stage
 
 
 def selected_version(versions, snapshot_id: str):
@@ -21,6 +21,8 @@ def selected_version(versions, snapshot_id: str):
 
 
 class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     question: str = Field(min_length=1, max_length=4_000)
 
 
@@ -28,60 +30,59 @@ class Selection(BaseModel):
     version_ids: list[str] = Field(min_length=1, max_length=10)
 
 
+class ChatCreation(BaseModel):
+    initial: bool = False
+
+
+class ChatRename(BaseModel):
+    title: str = Field(max_length=80)
+
+
 def picker(conversation, versions, scope, *, message=None):
     suggested = scope.ids or tuple(v.id for v in versions[:1])
     return {
-        "kind": "selection", "pending_id": conversation.pending.id,
+        "kind": "selection", "pending_id": conversation.pending.id, "chat_title": conversation.title,
         "question": conversation.pending.question, "minimum": scope.minimum,
         "selected": suggested, "reason": message or scope.reason,
         "versions": [version_summary(version) for version in versions],
     }
 
 
-def register_query_routes(app, sessions, catalog, *, indexes=None, generate=None):
-    indexes = indexes or Indexes()
-    if generate is None:
-        generate = lambda: generator()
-
-    def current(session, project_id):
-        project, versions = catalog.versions(session.actor, project_id, session.temporary)
-        conversation = session.conversations.setdefault(project_id, Conversation())
+def register_query_routes(app, sessions, catalog, *, indexes, pipeline, orchestrator):
+    async def current(session, project_id, chat_id):
+        with trace_stage("load_project_and_chat"):
+            project, versions = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
+            conversation = await run_in_threadpool(
+                open_chat, session, project, catalog.store, str(chat_id) if chat_id else None,
+            )
         return project, versions, conversation
 
-    def run_query(session, project, versions, conversation, question, scope):
-        if edit_intent(question):
-            require_member(session.actor)
-            conversation.pending = None
-            return {"kind": "edit", "instruction": question, "reference_ids": scope.ids}
-        consume(session.actor, "ask", catalog.store)
+    async def run_query(session, project, versions, conversation, question, scope):
+        with trace_stage("check_query_budget"):
+            await run_in_threadpool(consume, session.actor, "ask", catalog.store)
         selected = [selected_version(versions, identifier) for identifier in scope.ids]
-        # Keep prior text as conversational context; always retrieve against this message's selection.
-        clean = TAG.sub("", question).strip() or question
-        search_text = clean
-        if len(clean.split()) < 12 and conversation.turns:
-            search_text += "\nEarlier topics: " + " ".join(turn["question"][:250] for turn in conversation.turns[-3:])
-        evidence = []
-        snapshots = []
-        for version in selected:
-            documents = catalog.load(session.actor, project, version, session.temporary)
-            snapshots.append((version, documents))
-            evidence.extend(indexes.retrieve(version, documents, search_text))
-        comparison = compare_snapshots(snapshots, [item["path"] for item in evidence]) if scope.comparison else []
-        diff_passages = changed_evidence(comparison)
-        answer, citations, warning = answer_question(
-            question, [*diff_passages, *evidence], conversation.turns, generate(), model_diff(comparison),
+        search_text = document_search_text(question, conversation.turns)
+
+        def load_snapshot(version):
+            return catalog.load(session.actor, project, version, session.temporary)
+
+        result = await orchestrator.run(
+            pipeline, versions=selected, load_snapshot=load_snapshot, question=question,
+            search_text=search_text, history=conversation.turns, compare=scope.comparison,
         )
-        turn = {"id": uuid4().hex, "question": question, "answer": answer, "evidence": evidence,
-                "citations": citations, "versions": [version_summary(version) for version in selected],
-                "warning": warning, "comparison": comparison}
+        answer = result.answer
+        turn = {"id": uuid4().hex, "question": question, "answer": answer.text, "evidence": result.evidence,
+                "citations": answer.citations, "versions": [version_summary(version) for version in selected],
+                "warning": answer.warning, "comparison": result.comparisons,
+                **({"tokens": answer.tokens} if answer.tokens is not None else {})}
         conversation.record(turn, scope.ids)
         return {"kind": "answer", "turn": turn, "default": conversation.default}
 
-    def attempt(session, project, versions, conversation, question, scope):
+    async def attempt(session, project, versions, conversation, question, scope):
         try:
-            return run_query(session, project, versions, conversation, question, scope)
+            return await run_query(session, project, versions, conversation, question, scope)
         except Unavailable as error:
-            _, refreshed = catalog.versions(session.actor, project.id, session.temporary)
+            _, refreshed = await run_in_threadpool(catalog.versions, session.actor, project.id, session.temporary)
             refreshed = [version for version in refreshed if version.id != error.snapshot_id]
             available = {version.id for version in refreshed}
             preserved = tuple(item for item in scope.ids if item in available)
@@ -89,11 +90,46 @@ def register_query_routes(app, sessions, catalog, *, indexes=None, generate=None
             return picker(conversation, refreshed, Scope(preserved, scope.comparison),
                           message="A selected snapshot became unavailable. Choose the versions to use.")
 
-    @app.get("/api/projects/{project_id}/conversation")
-    def get_conversation(request: Request, project_id: str):
+    @app.get("/api/projects/{project_id}/chats")
+    async def chats(request: Request, project_id: str):
         session = sessions.get(request)
-        with session.lock:
-            _, versions, conversation = current(session, project_id)
+        async with session.lock:
+            project, _ = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
+            return await run_in_threadpool(list_chats, session, project, catalog.store)
+
+    @app.post("/api/projects/{project_id}/chats", status_code=201)
+    async def new_chat(request: Request, project_id: str, payload: ChatCreation):
+        session = sessions.get(request)
+        async with session.lock:
+            project, _ = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
+            return await run_in_threadpool(create_chat, session, project, catalog.store, initial=payload.initial)
+
+    @app.patch("/api/projects/{project_id}/chats/{chat_id}")
+    async def rename(request: Request, project_id: str, chat_id: UUID, payload: ChatRename):
+        title = payload.title.strip()
+        if not title or "\0" in title:
+            raise ValueError("Enter a valid chat name.")
+        session = sessions.get(request)
+        async with session.lock:
+            project, _, conversation = await current(session, project_id, chat_id)
+            conversation.title = title
+            conversation.named = True
+            await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
+            return conversation.label()
+
+    @app.delete("/api/projects/{project_id}/chats/{chat_id}")
+    async def delete(request: Request, project_id: str, chat_id: UUID):
+        session = sessions.get(request)
+        async with session.lock:
+            project, _ = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
+            await run_in_threadpool(delete_chat, session, project, catalog.store, str(chat_id))
+            return {"deleted": True}
+
+    @app.get("/api/projects/{project_id}/conversation")
+    async def get_conversation(request: Request, project_id: str, chat_id: UUID | None = None):
+        session = sessions.get(request)
+        async with session.lock:
+            _, versions, conversation = await current(session, project_id, chat_id)
             pending = conversation.pending
             return {**conversation.summary(), "pending": (
                 picker(conversation, versions, resolve(pending.question, versions, conversation.default))
@@ -101,60 +137,57 @@ def register_query_routes(app, sessions, catalog, *, indexes=None, generate=None
             )}
 
     @app.post("/api/projects/{project_id}/conversation/reset")
-    def reset_conversation(request: Request, project_id: str):
+    async def reset_conversation(request: Request, project_id: str):
         session = sessions.get(request)
-        with session.lock:
-            current(session, project_id)
-            conversation = session.conversations[project_id] = Conversation()
-            return conversation.summary()
+        async with session.lock:
+            project, _ = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
+            chat = await run_in_threadpool(create_chat, session, project, catalog.store)
+            session.legacy_chat_ids[project_id] = chat["id"]
+            return {**chat, "default": [], "turns": []}
 
     @app.post("/api/projects/{project_id}/conversation/scope")
-    def set_scope(request: Request, project_id: str, selection: Selection):
+    async def set_scope(request: Request, project_id: str, selection: Selection, chat_id: UUID | None = None):
         session = sessions.get(request)
-        with session.lock:
-            _, versions, conversation = current(session, project_id)
+        async with session.lock:
+            project, versions, conversation = await current(session, project_id, chat_id)
             conversation.default = confirm(selection.version_ids, versions)
+            await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
             return {"default": conversation.default}
 
     @app.post("/api/projects/{project_id}/conversation/query")
-    def query(request: Request, project_id: str, payload: Question):
+    @trace_query("workspace.query")
+    async def query(request: Request, project_id: str, payload: Question, chat_id: UUID | None = None):
         question = payload.question.strip()
         if not question:
             raise ValueError("Enter a question first.")
         session = sessions.get(request)
-        with session.lock:
-            project, versions, conversation = current(session, project_id)
+        async with session.lock:
+            project, versions, conversation = await current(session, project_id, chat_id)
             conversation.pending = None
-            if edit_intent(question):
-                require_member(session.actor)
-                if not references(question):
-                    return run_query(session, project, versions, conversation, question, Scope((), False))
-                scope = resolve(question, versions)
-            else:
-                scope = resolve(question, versions, conversation.default)
+            conversation.name_from(question)
+            scope = resolve(question, versions, conversation.default)
             if scope.reason:
                 conversation.pending = Pending(question)
-                return picker(conversation, versions, scope)
-            return attempt(session, project, versions, conversation, question, scope)
+                result = picker(conversation, versions, scope)
+            else:
+                result = await attempt(session, project, versions, conversation, question, scope)
+            with trace_stage("save_chat"):
+                await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
+            return {**result, "chat_title": conversation.title}
 
     @app.post("/api/projects/{project_id}/conversation/pending/{pending_id}")
-    def confirm_query(request: Request, project_id: str, pending_id: str, selection: Selection):
+    @trace_query("workspace.confirm_query")
+    async def confirm_query(request: Request, project_id: str, pending_id: str, selection: Selection, chat_id: UUID | None = None):
         session = sessions.get(request)
-        with session.lock:
-            project, versions, conversation = current(session, project_id)
+        async with session.lock:
+            project, versions, conversation = await current(session, project_id, chat_id)
             if conversation.last_confirmation and conversation.last_confirmation[0] == pending_id:
                 previous = conversation.last_confirmation[1]
-                if previous["kind"] == "edit":
-                    require_member(session.actor)
-                    if set(previous["reference_ids"]) <= {v.id for v in versions}:
-                        return previous
-                    conversation.pending = Pending(previous["instruction"])
-                    scope = resolve(conversation.pending.question, versions)
-                    return picker(conversation, versions, scope, message="A reference version is unavailable.")
                 if {v["id"] for v in previous["turn"]["versions"]} <= {v.id for v in versions}:
-                    return previous
+                    return {**previous, "chat_title": conversation.title}
                 conversation.pending = Pending(previous["turn"]["question"])
                 scope = resolve(conversation.pending.question, versions, conversation.default)
+                await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
                 return picker(conversation, versions, scope, message="A previously selected snapshot is unavailable.")
             pending = conversation.pending
             if pending is None or pending.id != pending_id:
@@ -166,25 +199,27 @@ def register_query_routes(app, sessions, catalog, *, indexes=None, generate=None
                 allowed = {v.id for v in versions}
                 valid = tuple(i for i in selection.version_ids if i in allowed)
                 return picker(conversation, versions, Scope(valid, scope.comparison), message=str(error))
-            result = attempt(session, project, versions, conversation, pending.question, Scope(ids, scope.comparison))
-            if result["kind"] in {"answer", "edit"}:
+            result = await attempt(session, project, versions, conversation, pending.question,
+                                   Scope(ids, scope.comparison))
+            if result["kind"] == "answer":
                 conversation.last_confirmation = (pending_id, result)
-            return result
+            with trace_stage("save_chat"):
+                await run_in_threadpool(save_chat, session, project, catalog.store, conversation)
+            return {**result, "chat_title": conversation.title}
 
     @app.get("/api/projects/{project_id}/versions/{snapshot_id}/index")
-    def index_status(request: Request, project_id: str, snapshot_id: str):
+    async def index_status(request: Request, project_id: str, snapshot_id: str):
         session = sessions.get(request)
-        _, versions = catalog.versions(session.actor, project_id, session.temporary)
+        _, versions = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
         version = selected_version(versions, snapshot_id)
-        return {"status": indexes.status(version.id)}
+        return {"status": indexes.status(version.id, pipeline.index.profile)}
 
     @app.post("/api/projects/{project_id}/versions/{snapshot_id}/index")
-    def retry_index(request: Request, project_id: str, snapshot_id: str):
+    async def retry_index(request: Request, project_id: str, snapshot_id: str):
         session = sessions.get(request)
-        project, versions = catalog.versions(session.actor, project_id, session.temporary)
+        project, versions = await run_in_threadpool(catalog.versions, session.actor, project_id, session.temporary)
         version = selected_version(versions, snapshot_id)
-        consume(session.actor, "index", catalog.store)
-        indexes.build(version, catalog.load(session.actor, project, version, session.temporary))
+        await run_in_threadpool(consume, session.actor, "index", catalog.store)
+        documents = await run_in_threadpool(catalog.load, session.actor, project, version, session.temporary)
+        await indexes.build(version, documents, plan=pipeline.index)
         return {"status": "ready"}
-
-    return indexes

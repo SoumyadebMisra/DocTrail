@@ -1,1 +1,26 @@
-Five days.
+ALDERLINE SUPPLY | UNITED STATES SHIPPING
+Owner: Fulfillment
+Effective: December 1, 2026
+
+Dispatch
+In-stock orders placed by noon Pacific Time Monday through Friday normally
+ship the same business day from Reno, Nevada. Orders placed after noon,
+on weekends, or on fulfillment holidays normally ship the next business
+day. Add time for products that show a later dispatch date at checkout.
+Dispatch means the parcel was handed to the carrier, not that it was
+delivered. A printed label can appear before that handoff.
+
+Delivery estimates from handoff
+Standard ground to the contiguous United States usually takes three to
+five business days after handoff. Alaska and Hawaii generally take five to
+eight business days. Expedited orders normally arrive in two business
+days after handoff to an eligible street address. Weekend and holiday
+transit estimates can change with the carrier's operating schedule.
+
+Addresses and tracking
+Expedited delivery is not available to PO boxes. Standard checkout will
+show the options available for the destination entered by the customer.
+The tracking link is included in the shipping confirmation. Allow up to
+one business day for the carrier's first scan. If tracking says delivered
+and the parcel cannot be found, use the delivered-but-missing procedure
+in support/delivery-issues.md.
