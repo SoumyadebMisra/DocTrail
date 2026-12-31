@@ -8,7 +8,8 @@ RUN npm run build
 FROM python:3.12-slim-bookworm
 WORKDIR /workspace
 ENV PYTHONUNBUFFERED=1 HF_HOME=/workspace/model-cache \
-    ASK_DOCS_EMBEDDING_BACKEND=onnx OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+    ASK_DOCS_EMBEDDING_BACKEND=onnx-int8 ASK_DOCS_TEMP_DISK_INDEX=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 MALLOC_ARENA_MAX=2 TOKENIZERS_PARALLELISM=false
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import re
 from uuid import uuid4
 
+from askmydocs.lexical import STOP_WORDS
 from askmydocs.service.snapshots import Version
 
 TAG = re.compile(r"(?<![\w@])@v(\d{1,9})(?!\w)", re.IGNORECASE)
@@ -35,6 +36,23 @@ def clause_splits(question):
 
 def strip_version_tags(question):
     return _TAG_OR_QUOTE.sub(lambda match: match["quoted"] or "", question)
+
+
+_REFERENCE_WORDS = frozenset(("it", "this", "that", "those", "them", "these", "they", "there"))
+_TOPIC_WORD = re.compile(r"[^\W_]+")
+
+
+def document_search_text(question, history):
+    """Use the previous question for short follow-ups that need a subject."""
+    clean = strip_version_tags(question).strip() or question
+    if not history or len(clean.split()) >= 12:
+        return clean
+    words = set(_TOPIC_WORD.findall(clean.casefold()))
+    if words & _REFERENCE_WORDS or len(words - STOP_WORDS) <= 3:
+        previous = strip_version_tags(history[-1]["question"]).strip()[:250]
+        if previous:
+            return f"{clean}\nEarlier topics: {previous}"
+    return clean
 
 
 def version_scope_text(question):

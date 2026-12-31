@@ -108,4 +108,4 @@ class AsyncIndexTests(unittest.IsolatedAsyncioTestCase):
             resume.set()
             await task
         self.assertEqual([len(batch) for batch in batches], [2, 1])
-        self.assertEqual(writes, [{"first": [5.0], "second": [6.0], "third": [5.0]}])
+        self.assertEqual(writes, [{"first": [5.0], "second": [6.0]}, {"third": [5.0]}])

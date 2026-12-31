@@ -1,6 +1,7 @@
 """Read documents and preserve source locations for workspace passages."""
 
 from bisect import bisect_right
+from itertools import islice
 from functools import partial
 from pathlib import Path
 import re
@@ -44,26 +45,70 @@ def page_passages(text, *, recursive=False, split=None, max_words=DEFAULT_MAX_WO
 
 def token_windows(offsets, max_tokens, overlap_tokens):
     """Yield source character ranges and token counts for overlapping token windows."""
+    yield from stream_windows(iter(offsets), max_tokens, overlap_tokens)
+
+
+# Whitespace is a boundary for both supported MiniLM BERT tokenizers.
+TOKENIZER_BLOCK_CHARS = 16_384
+_ASCII_WHITESPACE = re.compile(r"[ \t\r\n]")
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def token_offsets(text, tokenizer):
+    start = 0
+    while start < len(text):
+        end = min(start + TOKENIZER_BLOCK_CHARS, len(text))
+        if end < len(text):
+            # Prefer the next word boundary. Bound the search for minified or malformed text.
+            boundary = _ASCII_WHITESPACE.search(text, end, min(end + TOKENIZER_BLOCK_CHARS, len(text)))
+            if boundary is None:
+                if len(text) - start > 2 * TOKENIZER_BLOCK_CHARS:
+                    raise PassageLimit(
+                        "This text contains a span too long to tokenize safely. Add whitespace or line breaks."
+                    )
+                end = len(text)
+            else:
+                end = boundary.end()
+        result = tokenizer(
+            text[start:end], add_special_tokens=False, truncation=False, return_offsets_mapping=True, verbose=False,
+        )
+        for left, right in result["offset_mapping"]:
+            yield start + left, start + right
+        start = end
+
+
+def stream_windows(offsets, max_tokens, overlap_tokens):
     if max_tokens <= 0 or not 0 <= overlap_tokens < max_tokens:
         raise ValueError("Require token chunk size > 0 and 0 <= overlap < chunk size.")
-    for start in range(0, len(offsets), max_tokens - overlap_tokens):
-        end = min(start + max_tokens, len(offsets))
-        yield offsets[start][0], offsets[end - 1][1], end - start
-        if end == len(offsets):
+    pending = list(islice(offsets, max_tokens))
+    while pending:
+        yield pending[0][0], pending[-1][1], len(pending)
+        # Read a new token before emitting an overlapping tail.
+        new_tokens = list(islice(offsets, max_tokens - overlap_tokens))
+        if not new_tokens:
             break
+        pending = pending[max_tokens - overlap_tokens:] + new_tokens
+
+
+def line_lookup(text):
+    line = 1
+    breaks = _LINE_BREAK.finditer(text)
+    current = next(breaks, None)
+
+    def line_at(position):
+        nonlocal line, current
+        while current is not None and current.start() <= position:
+            line += 1
+            current = next(breaks, None)
+        return line
+
+    return line_at
 
 
 def token_passages(text, *, tokenizer, max_tokens, overlap_tokens):
-    offsets = tokenizer(
-        text, add_special_tokens=False, truncation=False, return_offsets_mapping=True, verbose=False,
-    )["offset_mapping"]
-    line_ends = [match.start() for match in re.finditer(r"\r\n|\r|\n", text)]
-    for start, end, _ in token_windows(offsets, max_tokens, overlap_tokens):
-        yield {
-            "text": text[start:end],
-            "start_line": bisect_right(line_ends, start) + 1,
-            "end_line": bisect_right(line_ends, end - 1) + 1,
-        }
+    start_line, end_line = line_lookup(text), line_lookup(text)
+    for start, end, _ in token_windows(token_offsets(text, tokenizer), max_tokens, overlap_tokens):
+        yield {"text": text[start:end], "start_line": start_line(start), "end_line": end_line(end - 1)}
 
 
 recursive_page_passages = partial(page_passages, recursive=True)

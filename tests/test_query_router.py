@@ -130,3 +130,32 @@ class MixedRetrievalTests(unittest.TestCase):
         self.assertNotIn("20 returns", turn["answer"])
         self.assertEqual([item["path"] for item in turn["citations"]], ["orders.xlsx"])
         self.assertEqual([item["path"] for item in turn["evidence"]], ["orders.xlsx", "returns.md"])
+
+
+class ConversationSearchTests(unittest.TestCase):
+    def test_topic_switch_and_follow_up(self):
+        from askmydocs.service.conversations import document_search_text
+
+        history = [{"question": "Do you offer a warranty?"}, {"question": "@v2 What are your return rules?"}]
+        self.assertEqual(document_search_text("@v1 Who collects German import duties?", history),
+                         "Who collects German import duties?")
+        self.assertEqual(document_search_text("Does that apply to overseas orders?", history),
+                         "Does that apply to overseas orders?\nEarlier topics: What are your return rules?")
+
+
+class NaturalTableReferenceTests(unittest.TestCase):
+    def test_reject_missing_sheet_and_distinguish_punctuated_skus(self):
+        from askmydocs.service.natural_table import route_natural_table
+        from askmydocs.service.snapshots import Version
+
+        docs = {"stock.csv": b"SKU,Status\nABC/123,Paid\nXYZ,Pending\n"}
+        snapshots = [(Version("stock:v1", 1, ""), docs)]
+        for question in ('Find SKU "ABC-123" in stock.csv', "Count rows in the Paid sheet"):
+            with self.subTest(question=question):
+                route = route_natural_table(question, route_query(question, question), snapshots)
+                self.assertTrue(route.needs_table_input)
+                self.assertIsNone(route.table_query)
+
+        question = 'Find SKU "ABC/123" in stock.csv'
+        route = route_natural_table(question, route_query(question, question), snapshots)
+        self.assertEqual(route.table_query.filters[0].value, "ABC/123")

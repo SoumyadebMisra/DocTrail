@@ -12,6 +12,7 @@ on:
       - 'requirements-runtime.txt'
       - 'Dockerfile'
       - 'scripts/smoke_workspace.py'
+      - 'scripts/stress_workspace_memory.py'
       - '.github/workflows/workspace-verification.yml'
 
 concurrency:
@@ -75,6 +76,11 @@ jobs:
           python3 scripts/smoke_workspace.py http://127.0.0.1:18080
           docker stats --no-stream --format '{{.MemUsage}}' workspace-smoke
           docker exec workspace-smoke cat /sys/fs/cgroup/memory.peak
+      - name: Stress indexing with Render Free limits
+        run: |
+          docker run --rm --no-healthcheck --memory 512m --memory-swap 512m --cpus 0.1 --network none \
+            --volume "$PWD/scripts/stress_workspace_memory.py:/workspace/stress_workspace_memory.py:ro" \
+            doctrail:smoke python /workspace/stress_workspace_memory.py
       - name: Report container logs
         if: always()
         run: |

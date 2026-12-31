@@ -35,10 +35,10 @@ def load_embedding(key):
         if cache_key not in _MODELS:
             # Free the previous model before loading weights for the next one.
             _MODELS.clear()
-            if backend == "onnx":
+            if backend in ("onnx", "onnx-int8"):
                 from askmydocs.onnx_embedding import MiniLMOnnx
 
-                _MODELS[cache_key] = MiniLMOnnx(model_id)
+                _MODELS[cache_key] = MiniLMOnnx(model_id, quantized=backend == "onnx-int8")
             else:
                 from sentence_transformers import SentenceTransformer
 
@@ -54,7 +54,7 @@ def default_model():
 def default_tokenizer():
     # Keep text boundaries comparable to the 256/32 MiniLM retrieval experiment.
     model_id = EMBEDDINGS[DEFAULT_EMBEDDING][1]
-    if setting("ASK_DOCS_EMBEDDING_BACKEND") == "onnx":
+    if setting("ASK_DOCS_EMBEDDING_BACKEND") in ("onnx", "onnx-int8"):
         from askmydocs.onnx_embedding import chunk_tokenizer
 
         return chunk_tokenizer(model_id)
@@ -64,11 +64,12 @@ def default_tokenizer():
 
 
 if __name__ == "__main__":
-    if setting("ASK_DOCS_EMBEDDING_BACKEND") == "onnx":
+    backend = setting("ASK_DOCS_EMBEDDING_BACKEND")
+    if backend in ("onnx", "onnx-int8"):
         from askmydocs.onnx_embedding import model_snapshot
 
         for _, model_id in EMBEDDINGS.values():
-            model_snapshot(model_id)
+            model_snapshot(model_id, quantized=backend == "onnx-int8")
     else:
         for embedding in EMBEDDINGS:
             load_embedding(embedding)

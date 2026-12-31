@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from askmydocs.limits import consume
 from askmydocs.service.chat_history import create_chat, delete_chat, list_chats, open_chat, save_chat
-from askmydocs.service.conversations import Pending, Scope, confirm, resolve, strip_version_tags
+from askmydocs.service.conversations import Pending, Scope, confirm, document_search_text, resolve
 from askmydocs.service.snapshots import Unavailable, version_summary
 from askmydocs.service.telemetry import trace_query, trace_stage
 
@@ -61,11 +61,8 @@ def register_query_routes(app, sessions, catalog, *, indexes, pipeline, orchestr
         with trace_stage("check_query_budget"):
             await run_in_threadpool(consume, session.actor, "ask", catalog.store)
         selected = [selected_version(versions, identifier) for identifier in scope.ids]
-        # Keep prior text as conversational context; always retrieve against this message's selection.
-        clean = strip_version_tags(question).strip() or question
-        search_text = clean
-        if len(clean.split()) < 12 and conversation.turns:
-            search_text += "\nEarlier topics: " + " ".join(turn["question"][:250] for turn in conversation.turns[-3:])
+        search_text = document_search_text(question, conversation.turns)
+
         def load_snapshot(version):
             return catalog.load(session.actor, project, version, session.temporary)
 

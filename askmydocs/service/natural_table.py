@@ -30,6 +30,12 @@ _TABLE_WORD = re.compile(r"\b(?:spreadsheet|sheet|worksheet|workbook|table|rows?
 _PROSE = re.compile(r"\b(?:polic(?:y|ies)|handbook|procedure|guidelines?|instructions?|manual|guide)\b")
 _DURATION = re.compile(r"^how many (?:days|hours|minutes|weeks|months|years)\b")
 _FILE = re.compile(r'"(?:[^"\\]|\\.)*"|[\w./-]+\.(?:xlsx|csv)\b', re.IGNORECASE)
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
+_SHEET_AFTER = re.compile(r'\b(?:(?:in|from|of)\s+(?:the\s+)?)?(?:sheet|worksheet)\s+'
+                          r'(?P<name>"(?:[^"\\]|\\.)*"|(?!(?:where|with|and)\b)[\w-]+)', re.IGNORECASE)
+_SHEET_BEFORE = re.compile(r'\b(?:in|from|of)\s+(?:the\s+)?'
+                           r'(?P<name>"(?:[^"\\]|\\.)*"|[\w-]+(?:[ \t]+[\w-]+){0,5}?)'
+                           r'\s+(?:sheet|worksheet)\b', re.IGNORECASE)
 _MORE_SPLITS = re.compile(
     r'''"(?:[^"\\]|\\.)*"|'[^']*'|(?P<split>,?\s+then\s+|\s+alongside\s+|\s+together\s+with\s+|'''
     r'''\s+with\s+(?=(?:the|our)\s+policy\b)|,?\s+and\s+(?=(?:give|count|total|sum|list|find|pull)\b))''',
@@ -120,17 +126,36 @@ def _column_phrases(column):
     return (words,)
 
 
+def _unquote(value):
+    if value.startswith('"'):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    return value
+
+
+def _named_sheet(clause, tables):
+    # Ignore the word "sheet" when it occurs inside quoted cell data.
+    quoted = list(_QUOTED.finditer(clause))
+    for pattern in (_SHEET_BEFORE, _SHEET_AFTER):
+        for match in pattern.finditer(clause):
+            if any(item.start() <= match.start() < item.end() for item in quoted):
+                continue
+            name = _unquote(match["name"])
+            if match["name"].startswith('"') or pattern is _SHEET_BEFORE:
+                return [table for table in tables if table.name.casefold() == name.casefold()]
+            after = clause[match.start("name"):].casefold()
+            return [table for table in tables if re.match(re.escape(table.name.casefold()) + r"(?![\w-])", after)]
+    return None
+
+
 def _select_table(clause, tokens, tables):
     if not tables:
         return None, "I couldn’t find a spreadsheet shared by the selected versions. Choose a version with the sheet you want."
     file_refs = []
     for match in _FILE.finditer(clause):
-        value = match[0]
-        if value.startswith('"'):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                value = value[1:-1]
+        value = _unquote(match[0])
         if is_table(value):
             file_refs.append(value)
     paths = {
@@ -146,7 +171,12 @@ def _select_table(clause, tokens, tables):
         return None, "Which spreadsheet should I use? Name one file and sheet."
 
     candidates = [table for table in tables if not paths or table.path in paths]
-    named = [table for table in candidates if any(_has(tokens, phrase) for phrase in table.names)]
+    explicit = _named_sheet(clause, candidates)
+    if explicit == []:
+        return None, "I couldn’t find that sheet in every selected version. Which sheet should I use?"
+    named = explicit if explicit else [
+        table for table in candidates if any(_has(tokens, phrase) for phrase in table.names)
+    ]
     if named:
         candidates = named
     elif not paths and not _TABLE_WORD.search(" ".join(tokens)):
@@ -194,7 +224,7 @@ def _mentioned_columns(tokens, table):
     return mentioned
 
 
-def _value_candidates(tokens, table, columns, *, allow_numbers):
+def _value_candidates(tokens, table, columns, *, allow_numbers, literals=()):
     matches = {}
     present = set(tokens) - {""}
     remaining = present - _FILLER
@@ -208,6 +238,9 @@ def _value_candidates(tokens, table, columns, *, allow_numbers):
                 if not allow_numbers and value.isdecimal():
                     continue
                 phrase = _words(value)
+                quoted = [literal for literal in literals if _words(literal) == phrase]
+                if quoted and value.casefold() not in quoted:
+                    continue
                 if phrase and phrase[0] in present and (len(phrase) > 1 or phrase[0] in remaining):
                     for start in _spots(tokens, phrase):
                         matches.setdefault((start, len(phrase)), {})[(column, value.casefold())] = value
@@ -228,7 +261,9 @@ def _value_filters(tokens, matches):
 
 
 def _plan_clause(clause, tables):
-    tokens = list(_words(strip_version_tags(clause)))
+    clause = strip_version_tags(clause)
+    tokens = list(_words(clause))
+    literals = tuple(_unquote(match[0]).casefold() for match in _QUOTED.finditer(clause))
     text = " ".join(tokens)
     operation, operands = _operation(text)
     table_words = bool(_TABLE_WORD.search(text))
@@ -282,7 +317,9 @@ def _plan_clause(clause, tables):
         if month is not None:
             mentioned.discard(month.column)
         qualified = mentioned - {sum_column}
-        candidates = _value_candidates(tokens, table, qualified or set(table.columns), allow_numbers=bool(qualified))
+        candidates = _value_candidates(
+            tokens, table, qualified or set(table.columns), allow_numbers=bool(qualified), literals=literals,
+        )
         for alias in sorted(aliases, key=lambda phrase: (-len(phrase), phrase)):
             for start in list(_spots(tokens, alias)):
                 # A table name can also appear inside a complete cell value such as "Out of stock".

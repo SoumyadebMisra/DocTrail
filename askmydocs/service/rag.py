@@ -8,6 +8,7 @@ from functools import partial
 from hashlib import sha256
 import logging
 import sqlite3
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import chromadb
@@ -72,18 +73,17 @@ class IndexPlan:
     embedder: Callable
 
 
-async def index_batches(collection, model, chunks, batch_size=128):
-    """Encode bounded batches off the event loop, then publish the vectors in one write."""
+async def index_batches(collection, model, chunks, batch_size=32):
+    """Encode bounded batches off the event loop, and write each completed batch."""
     if not chunks:
         return
     if len(chunks) > batch_size:
         # Keep similar lengths together across batches to cut padding in MiniLM.
         chunks = sorted(chunks, key=lambda chunk: len(chunk["text"]), reverse=True)
-    vectors = []
     for start in range(0, len(chunks), batch_size):
         batch = chunks[start:start + batch_size]
-        vectors.extend(await asyncio.to_thread(model.encode, [chunk["text"] for chunk in batch]))
-    await run_in_threadpool(upsert_chunks, collection, chunks, vectors)
+        vectors = await asyncio.to_thread(model.encode, [chunk["text"] for chunk in batch])
+        await run_in_threadpool(upsert_chunks, collection, batch, vectors)
 
 
 @dataclass
@@ -109,7 +109,7 @@ def hybrid_search(question, index, model, *, sources=None):
 
 
 class Indexes:
-    def __init__(self, model=default_model, capacity=16, *, tokenizer=default_tokenizer,
+    def __init__(self, model=default_model, capacity=4, *, tokenizer=default_tokenizer,
                  load_passages=snapshot_passages, write_embeddings=index_batches, fused_search=hybrid_search):
         self.model = model
         self.capacity = capacity
@@ -122,6 +122,7 @@ class Indexes:
         self.lock = asyncio.Lock()
         self.building = set()
         self.client = None
+        self.index_directory = None
 
     def default_plan(self, profile=DEFAULT_INDEX_PROFILE):
         def text_chunks(text):
@@ -137,11 +138,19 @@ class Indexes:
         return IndexPlan(profile, load_chunks, embedder)
 
     async def _index(self, key, documents, chunks, plan):
-        if self.client is None:
-            self.client = await run_in_threadpool(chromadb.EphemeralClient)
         if chunks is None:
             with trace_stage("parse_and_chunk"):
                 chunks = await run_in_threadpool(plan.load_chunks, documents)
+        if self.client is None:
+            if setting("ASK_DOCS_TEMP_DISK_INDEX") == "1":
+                # Keep SQLite's write log and index data off the Python heap on small hosts.
+                self.index_directory = TemporaryDirectory(prefix="doctrail-index-")
+                self.client = await run_in_threadpool(chromadb.PersistentClient, path=self.index_directory.name)
+            else:
+                self.client = await run_in_threadpool(chromadb.EphemeralClient)
+        if len(self.collections) >= self.capacity:
+            _, oldest = self.collections.popitem(last=False)
+            await self._discard(oldest)
         name = f"version-{uuid4().hex}"
         collection = await run_in_threadpool(create_collection, self.client, name)
         lexical = None
@@ -161,9 +170,6 @@ class Indexes:
         index = SnapshotIndex(collection, lexical)
         self.collections[key] = index
         self.failures.pop(key, None)
-        if len(self.collections) > self.capacity:
-            _, oldest = self.collections.popitem(last=False)
-            await self._discard(oldest)
         return index
 
     async def _discard(self, index):
