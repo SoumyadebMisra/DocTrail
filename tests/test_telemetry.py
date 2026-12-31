@@ -27,6 +27,7 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
         "LANGSMITH_AGENT_ID": "doctrail",
         "LANGSMITH_AGENT_ENVIRONMENT": "local",
         "LANGSMITH_PROJECT": "old-destination",
+        "LANGSMITH_WORKSPACE_ID": "test-workspace",
     })
     @patch("askmydocs.service.telemetry._client")
     async def test_agent_address_routes_the_full_trace(self, client):
@@ -38,7 +39,7 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
                 return "private answer"
 
         self.assertEqual(await run(), "private answer")
-        client.assert_called_once_with("test-key", "https://aws.api.smith.langchain.com")
+        client.assert_called_once_with("test-key", "https://aws.api.smith.langchain.com", "test-workspace")
         self.assertEqual(sink.create_run.call_count, 2)
         self.assertEqual(sink.update_run.call_count, 2)
         for call in [*sink.create_run.call_args_list, *sink.update_run.call_args_list]:

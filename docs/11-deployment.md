@@ -53,3 +53,11 @@ Use `staging` for a separate staging deployment. Set `LANGSMITH_WORKSPACE_ID` to
 Set both agent variables together and remove `LANGSMITH_PROJECT` when switching to agent addressing. DocTrail skips telemetry if one of the agent variables is missing. If LangSmith still returns `403` after you deploy these settings, check that the trace-writing key and workspace UUID belong to the AWS workspace that owns the agent. [LangSmith agent routing](https://docs.langchain.com/langsmith/log-traces-to-agent)
 
 Ask a document question after a restart and repeat it after the index is ready. Open the `workspace.query` trace under the agent and environment you configured. Compare `load_snapshots` and `build_snapshot_index` against `hybrid_search`, `calculate_sqlite` and `generate_answer`. A query executed after version confirmation appears under `workspace.confirm_query`. A deployment in search-only mode has no provider call to time.
+
+To test export independently of Gemini and Supabase, put a fresh LangSmith key in the local, gitignored `.env` and run the probe below. It uses the same exporter as the API, sends a synthetic root and child span, and reads them back by trace ID. The key needs permission to write and read traces in the agent's workspace. The command prints the trace ID when readback succeeds. Open **doctrail → Tracing → Local** in the AWS LangSmith UI.
+
+```sh
+.venv/bin/python -m scripts.smoke_langsmith --env-file .env
+```
+
+A successful guest query verifies DocTrail's request path. A successful probe confirms delivery to LangSmith. If the hosted service is still missing traces, check the Render logs for a new LangSmith warning immediately after a guest query and compare the service's destination and key scope with the probe's settings.

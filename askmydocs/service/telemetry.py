@@ -16,9 +16,14 @@ _ACTIVE_SPAN = ContextVar("doctrail_trace_span", default=None)
 
 
 @lru_cache(maxsize=1)
-def _client(key, endpoint):
-    return Client(api_key=key, api_url=endpoint, hide_inputs=True, hide_outputs=True,
+def _client(key, endpoint, workspace_id=None):
+    return Client(api_key=key, api_url=endpoint, workspace_id=workspace_id, hide_inputs=True, hide_outputs=True,
                   omit_traced_runtime_info=True)
+
+
+@lru_cache(maxsize=1)
+def _warn_missing_key():
+    LOGGER.warning("LangSmith tracing is enabled but LANGSMITH_API_KEY is missing")
 
 
 @lru_cache(maxsize=4)
@@ -61,8 +66,11 @@ def trace_query(name):
     def decorate(handler):
         @wraps(handler)
         async def traced(*args, **kwargs):
+            if setting("LANGSMITH_TRACING").strip().lower() != "true":
+                return await handler(*args, **kwargs)
             key = setting("LANGSMITH_API_KEY").strip()
-            if setting("LANGSMITH_TRACING").strip().lower() != "true" or not key:
+            if not key:
+                _warn_missing_key()
                 return await handler(*args, **kwargs)
 
             endpoint = setting("LANGSMITH_ENDPOINT").strip() or "https://api.smith.langchain.com"
@@ -72,7 +80,8 @@ def trace_query(name):
                 return await handler(*args, **kwargs)
 
             def root_run():
-                client = _client(key, endpoint)
+                workspace_id = setting("LANGSMITH_WORKSPACE_ID").strip() or None
+                client = _client(key, endpoint, workspace_id)
                 if agent_id:
                     return RunTree(name=name, address=agent_address(agent_id, environment), ls_client=client)
                 project = setting("LANGSMITH_PROJECT").strip() or "doctrail"

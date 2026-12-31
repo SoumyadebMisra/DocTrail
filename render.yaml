@@ -16,6 +16,12 @@ services:
         value: "1"
       - key: TOKENIZERS_PARALLELISM
         value: "false"
+      - key: LANGSMITH_ENDPOINT
+        value: https://aws.api.smith.langchain.com
+      - key: LANGSMITH_AGENT_ID
+        value: doctrail
+      - key: LANGSMITH_AGENT_ENVIRONMENT
+        value: local
       - key: WORKSPACE_OIDC_SECRET
         generateValue: true
       - key: AUTH0_DOMAIN
